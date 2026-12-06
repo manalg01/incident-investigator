@@ -37,6 +37,18 @@ app.mount("/static", StaticFiles(directory=WEB), name="static")
 
 CASES = list_cases(CONFIG.data_dir)
 DATASET = dataset_mode(CONFIG.data_dir)    # raw | snapshot (hosted demo) | none
+# On a hosting service Ollama (a program on your own computer) cannot be reached, unless OLLAMA_URL
+# points somewhere public; evaluations need the raw CSVs. Only offer what can actually work.
+_LOCAL_OLLAMA = any(h in CONFIG.ollama_url for h in ("localhost", "127.0.0.1", "0.0.0.0", "[::1]"))
+AVAILABLE = [p for p in PROVIDERS if p != "ollama" or not (IS_SERVERLESS and _LOCAL_OLLAMA)]
+CAN_EVALUATE = DATASET == "raw" and not IS_SERVERLESS
+
+
+def _default_provider() -> str:
+    provider = CONFIG.llm_provider if CONFIG.llm_provider in AVAILABLE else "none"
+    if provider == "none" and IS_SERVERLESS and CONFIG.gemini_api_key:
+        provider = "gemini"                  # hosted with a key: show AI answers by default
+    return provider
 _results: dict[tuple, dict] = {}          # finished results, per (case, provider, model, sources)
 _jobs: dict[tuple, dict] = {}             # background AI investigations
 _jobs_lock = threading.Lock()
@@ -180,9 +192,10 @@ def index():
 @app.get("/api/config")
 def config():
     return {
-        "provider": CONFIG.llm_provider if CONFIG.llm_provider in PROVIDERS else "none",
-        "providers": list(PROVIDERS),
-        "models": {p: model_name(p) for p in PROVIDERS},
+        "provider": _default_provider(),
+        "providers": AVAILABLE,
+        "models": {p: model_name(p) for p in AVAILABLE},
+        "can_evaluate": CAN_EVALUATE,
         "gemini_key_set": bool(CONFIG.gemini_api_key),
         "sources": ["metrics", "traces", "logs"],
         "faults": list(FAULT_TYPES),
@@ -200,10 +213,13 @@ def config():
 
 @app.get("/api/health")
 def health():
-    ollama = {"reachable": False, "models": []}
+    ollama = {"reachable": False, "models": [], "available": "ollama" in AVAILABLE}
+    if "ollama" not in AVAILABLE:
+        return {"ollama": ollama, "ollama_model": CONFIG.ollama_model,
+                "gemini_key_set": bool(CONFIG.gemini_api_key), "gemini_model": CONFIG.gemini_model}
     try:
         tags = requests.get(f"{CONFIG.ollama_url.rstrip('/')}/api/tags", timeout=2).json()
-        ollama = {"reachable": True, "models": [m["name"] for m in tags.get("models", [])]}
+        ollama = {"reachable": True, "models": [m["name"] for m in tags.get("models", [])], "available": True}
     except Exception:
         pass
     return {"ollama": ollama, "ollama_model": CONFIG.ollama_model,
@@ -397,7 +413,7 @@ def _pump(process):
 
 @app.post("/api/evaluations/run")
 def run_evaluation(body: EvalRequest):
-    if IS_SERVERLESS or DATASET != "raw":
+    if not CAN_EVALUATE:
         raise HTTPException(400, "Evaluations need the raw dataset, so they run only on your own computer "
                                  "(python scripts/evaluate.py). The hosted demo shows the saved results.")
     if _eval["process"] is not None and _eval["process"].poll() is None:

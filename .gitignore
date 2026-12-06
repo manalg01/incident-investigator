@@ -1,8 +1,9 @@
+# anchored to the project root, so snapshot/results/ is still committed
 .venv/
 __pycache__/
 .env
-data/
-cache/
-results/
+/data/
+/cache/
+/results/
 *.png
 *.zip

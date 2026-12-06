@@ -1,0 +1,22 @@
+{
+  "name": "none_metrics+traces+logs",
+  "provider": "none",
+  "model": "rules",
+  "sources": "metrics,traces,logs",
+  "cases": 90,
+  "errors": 0,
+  "ac1": 0.722,
+  "ac3": 0.989,
+  "fault_ok": 0.4,
+  "baseline_ac1": 0.722,
+  "baseline_ac3": 0.989,
+  "baseline_fault_ok": 0.4,
+  "guardrail_cases": 0,
+  "input_tokens": 0,
+  "output_tokens": 0,
+  "tokens_per_case": 0.0,
+  "seconds": 485.4,
+  "finished_at": "2026-12-06 14:55:40",
+  "filter": null,
+  "limit": null
+}

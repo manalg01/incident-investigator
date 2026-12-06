@@ -144,10 +144,11 @@ function renderControls() {
   $("#shell").classList.toggle("collapsed", state.collapsed);
   $("#shell").classList.toggle("chat-open", state.chatOpen);
 
+  const hasOllama = state.config.providers.includes("ollama");
   $("#engineStatus").innerHTML = `
-    <div class="row" title="Ollama ${ollamaOn ? "reachable" : "not reachable"}"><span class="dot ${ollamaOn ? "on" : "off"}"></span><span class="label">ollama · ${esc(health.ollama_model || "")}</span></div>
+    ${hasOllama ? `<div class="row" title="Ollama ${ollamaOn ? "reachable" : "not reachable"}"><span class="dot ${ollamaOn ? "on" : "off"}"></span><span class="label">ollama · ${esc(health.ollama_model || "")}</span></div>` : ""}
     <div class="row" title="Gemini API key ${health.gemini_key_set ? "set" : "not set"}"><span class="dot ${health.gemini_key_set ? "on" : "idle"}"></span><span class="label">gemini · ${health.gemini_key_set ? esc(health.gemini_model) : "no key"}</span></div>
-    <div class="row"><span class="dot on"></span><span class="label">${state.cases.length} incidents loaded</span></div>${state.config?.dataset === "snapshot" ? `<div class="row" title="Precomputed results: the 8 GB raw dataset is not on this server. Ollama and evaluation runs need the local install."><span class="dot warn"></span><span class="label">hosted demo · precomputed</span></div>` : ""}`;
+    <div class="row"><span class="dot on"></span><span class="label">${state.cases.length} incidents loaded</span></div>${state.config?.dataset === "snapshot" ? `<div class="row" title="Precomputed steps 1-3 for all incidents: the 8 GB raw dataset is not on this server. Ollama (local AI) and running evaluations need the local install; Gemini works here."><span class="dot warn"></span><span class="label">hosted demo · precomputed</span></div>` : ""}`;
 }
 
 function setStatus(kind, html) {
@@ -692,10 +693,13 @@ function viewEvaluation() {
   </div>
   <div class="grid g-12">
     <section class="panel span-12"><div class="panel-head"><div class="panel-title">Results table</div><span class="panel-note">click a row to inspect it · results/summary_*.json</span></div>
-      <div class="table-wrap">${runs.length ? comparisonTable(runs, sel) : `<div class="empty">No results yet. Start a run below, or: python scripts/evaluate.py --provider none</div>`}</div></section>
+      <div class="table-wrap">${runs.length ? comparisonTable(runs, sel) : `<div class="empty">No results yet. ${state.config.can_evaluate ? "Start a run below, or: " : "Run on your own computer: "}python scripts/evaluate.py --provider none</div>`}</div></section>
     ${sel ? runDetail(sel) : ""}
-    <section class="panel span-12"><div class="panel-head"><div class="panel-title">Run an evaluation</div><span class="panel-note">runs scripts/evaluate.py in the background · AI answers are cached, so re-runs are free</span></div>
-      <div class="panel-body">${runForm()}</div></section>
+    ${state.config.can_evaluate
+      ? `<section class="panel span-12"><div class="panel-head"><div class="panel-title">Run an evaluation</div><span class="panel-note">runs scripts/evaluate.py in the background · AI answers are cached, so re-runs are free</span></div>
+      <div class="panel-body">${runForm()}</div></section>`
+      : `<section class="panel span-12"><div class="panel-head"><div class="panel-title">Run an evaluation</div><span class="panel-note">local install only</span></div>
+      <div class="panel-body"><div class="empty" style="padding:18px">Evaluations re-run the pipeline on the raw dataset (8 GB), which is not on this server, so the results above were computed on a local machine.<br>To add a run: <b>python scripts/evaluate.py --provider gemini</b>, then <b>python scripts/make_snapshot.py</b>, commit and push.</div></div></section>`}
   </div>`;
 }
 
