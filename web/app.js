@@ -155,6 +155,7 @@ function setStatus(kind, html) {
   el.className = `status-strip ${kind ? "show " + kind : ""}`;
   el.innerHTML = html || "";
   hydrateIcons(el);
+  $("#retryAI", el)?.addEventListener("click", () => investigate(true));
 }
 
 function tick() {
@@ -162,8 +163,9 @@ function tick() {
 }
 
 /* ------------------------------------------------------------------ data flow */
-async function investigate() {
+async function investigate(retry = false) {
   const id = ++state.requestId;
+  clearTimeout(pollAI._t);
   state.loading = true;
   state.error = null;
   const started = Date.now();
@@ -179,11 +181,12 @@ async function investigate() {
   try {
     const result = await api("/api/analyze", {
       method: "POST",
-      body: JSON.stringify({ case: state.caseIdx, provider: state.provider, sources: sourcesParam() }),
+      body: JSON.stringify({ case: state.caseIdx, provider: state.provider, sources: sourcesParam(), retry }),
     });
     if (id !== state.requestId) return;
     state.result = result;
     state.hidden = new Set();
+    if (result.mode === "ai-pending" && result.ai_job?.status !== "error") pollAI(id);
   } catch (err) {
     if (id !== state.requestId) return;
     state.error = err.message;
@@ -194,11 +197,51 @@ async function investigate() {
   }
 }
 
+async function pollAI(id) {
+  clearTimeout(pollAI._t);
+  if (id !== state.requestId) return;
+  let st;
+  try {
+    st = await api(`/api/ai/status?case=${state.caseIdx}&provider=${state.provider}&sources=${sourcesParam()}`);
+  } catch {
+    pollAI._t = setTimeout(() => pollAI(id), 3000);
+    return;
+  }
+  if (id !== state.requestId || !state.result) return;
+  if (st.status === "done") {
+    state.result = st.result;
+    toast(`AI diagnosis ready · ${st.result.report.ranked_causes[0]?.service || "—"}`);
+    render();
+    return;
+  }
+  if (st.status === "error") {
+    state.result.ai_job = st;
+    state.result.ai_error = st.error;
+    updateStatusStrip();
+    return;
+  }
+  if (st.status === "cancelled" || st.status === "idle") {   // e.g. server restarted: ask again
+    investigate();
+    return;
+  }
+  state.result.ai_job = st;
+  updateStatusStrip();
+  pollAI._t = setTimeout(() => pollAI(id), 2000);
+}
+
 function updateStatusStrip() {
   const r = state.result;
   if (state.error) return setStatus("err", `${icon("alert")} ${esc(state.error)}`);
   if (!r) return setStatus(null);
-  if (r.ai_error) return setStatus("warn", `${icon("alert")} AI call failed, so the rule-based report is shown: ${esc(r.ai_error)}`);
+  if (r.mode === "ai-pending" && !r.ai_error) {
+    const j = r.ai_job || {};
+    const model = esc(r.model);
+    const local = r.provider === "ollama" ? " — a local model usually needs 2–4 min per incident on this computer" : "";
+    return setStatus("info", j.status === "queued"
+      ? `<span class="spin"></span><span>Waiting for the previous AI call to stop, then ${model} starts on this incident…</span>`
+      : `<span class="spin"></span><span>${model} is investigating this incident · <b>${Math.round(j.elapsed || 0)}s</b>${local}. The statistics-only ranking is shown until it finishes; you can browse meanwhile.</span>`);
+  }
+  if (r.ai_error) return setStatus("warn", `${icon("alert")} AI call failed, so the statistics-only report is shown: ${esc(r.ai_error)} <button class="btn btn-ghost" id="retryAI" style="margin-left:auto">${icon("refresh")} Retry AI</button>`);
   if (r.guardrail_problems?.length) return setStatus("warn", `${icon("shield")} Guardrails flagged ${r.guardrail_problems.length} problem(s) in the AI answer — see AI Report.`);
   setStatus(null);
 }
@@ -232,7 +275,7 @@ function loadingView() {
   const ai = state.provider !== "none";
   const steps = ["Collect · reading metrics, logs, traces", "Normalize · one clock, one naming scheme, Drain3 templates",
     "Detect · z-scores against the 10-minute normal", "Evidence · compressing to an ID'd evidence pack + leak check",
-    ai ? `Investigate · asking ${state.config.models[state.provider]}${state.provider === "ollama" ? " (local models can take a minute)" : ""}` : "Report · statistics-only ranking"];
+    ai ? `Report · statistics first, ${state.config.models[state.provider]} continues in the background` : "Report · statistics-only ranking"];
   return `<div class="loading"><div class="loader">
     <div class="eyebrow">Investigating ${esc(caseName(state.caseIdx))}</div>
     <div class="loader-title">Running the pipeline</div>
@@ -258,6 +301,8 @@ function idChip(id, r, lookup) {
 function modeTag(r) {
   if (r.mode === "ai") return `<span class="tag accent">${icon("bolt")} AI · ${esc(r.model)}${r.cached ? " · cached" : ""}</span>`;
   if (r.mode === "rules-fallback") return `<span class="tag warn">${icon("alert")} rules (AI failed)</span>`;
+  if (r.mode === "ai-pending") return r.ai_error ? `<span class="tag warn">${icon("alert")} statistics only · AI failed</span>`
+    : `<span class="tag warn"><span class="spin"></span> statistics only · ${esc(r.model)} running</span>`;
   return `<span class="tag">statistics only</span>`;
 }
 function truthBox(r) {
@@ -298,7 +343,7 @@ function viewOverview() {
   </div>
   <div class="grid g-12">
     <section class="panel corner span-7"><div class="hero">
-      <div class="eyebrow">Root cause service</div>
+      <div class="eyebrow">${r.mode === "ai-pending" ? "Root cause service · statistics only until the AI finishes" : "Root cause service"}</div>
       <div class="hero-service">${esc(top.service)}</div>
       <div class="hero-row">
         <span class="tag fault">fault · ${esc(top.fault)}</span>
@@ -324,7 +369,7 @@ function viewOverview() {
     </div>
 
     <section class="panel span-6">
-      <div class="panel-head"><div class="panel-title">${r.mode === "ai" ? "AI ranked causes" : "Rule-based causes"}</div><a class="panel-note" href="#/report">full report →</a></div>
+      <div class="panel-head"><div class="panel-title">${r.mode === "ai" ? "AI ranked causes" : r.mode === "ai-pending" ? "Statistics-only causes (AI running)" : "Rule-based causes"}</div><a class="panel-note" href="#/report">full report →</a></div>
       <div class="panel-body"><div class="rank-list">
         ${causes.length ? causes.map((c, i) => `
           <div class="rank ${i === 0 ? "top" : ""}">
@@ -1030,7 +1075,7 @@ function bind() {
   });
   $("#revealToggle").addEventListener("change", (e) => { state.reveal = e.target.checked; persist(); render(); });
   $("#collapseBtn").addEventListener("click", () => { state.collapsed = !state.collapsed; persist(); renderControls(); setTimeout(render, 220); });
-  $("#rerunBtn").addEventListener("click", () => (state.view === "evaluation" ? loadEvals() : investigate()));
+  $("#rerunBtn").addEventListener("click", () => (state.view === "evaluation" ? loadEvals() : investigate(true)));
   $("#chatBtn").addEventListener("click", toggleChat);
   $("#chatClose").addEventListener("click", toggleChat);
   $("#chatForm").addEventListener("submit", (e) => { e.preventDefault(); sendChat($("#chatInput").value); });

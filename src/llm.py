@@ -5,10 +5,13 @@ candidate list and a fault from a fixed list, and reply in JSON. validate() reje
 made up. Responses are cached (hash of provider + model + prompt), so repeats are free.
 """
 import hashlib
+import http.client
 import json
 import re
+import socket
+import threading
+from urllib.parse import urlparse
 
-import requests
 
 from .config import CONFIG, FAULT_TYPES, model_name
 from .anomaly import infer_fault
@@ -70,6 +73,36 @@ class LLMError(RuntimeError):
     pass
 
 
+class LLMCancelled(LLMError):
+    """The dashboard moved on to another incident, so this AI call was abandoned."""
+
+
+class CancelToken:
+    """Lets another thread abort a running model call. Shutting the socket down wakes a read that is
+    blocked while Ollama is still processing the prompt, and Ollama stops when the client disconnects."""
+
+    def __init__(self):
+        self._event = threading.Event()
+        self.sock = None
+
+    @property
+    def cancelled(self) -> bool:
+        return self._event.is_set()
+
+    def cancel(self) -> None:
+        self._event.set()
+        sock = self.sock
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def check(self) -> None:
+        if self.cancelled:
+            raise LLMCancelled("cancelled")
+
+
 # ---------------------------------------------------------------- providers
 
 def anthropic_request(system: str, messages: list[dict], max_tokens: int = 8000) -> tuple[str, dict]:
@@ -107,32 +140,70 @@ def anthropic_request(system: str, messages: list[dict], max_tokens: int = 8000)
     return text, usage
 
 
-def ollama_request(system: str, messages: list[dict], json_mode: bool = True) -> tuple[str, dict]:
+def ollama_request(system: str, messages: list[dict], json_mode: bool = True,
+                   cancel: CancelToken | None = None) -> tuple[str, dict]:
+    """Streams the answer over a socket we control, so a call can be cancelled at any moment."""
     payload = {
         "model": CONFIG.ollama_model,
         "messages": [{"role": "system", "content": system}] + messages,
-        "stream": False,
+        "stream": True,
         "options": {"temperature": 0, "num_ctx": 8192},
     }
     if json_mode:
         payload["format"] = "json"
+    url = urlparse(CONFIG.ollama_url)
+    conn_cls = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
+    conn = conn_cls(url.hostname or "localhost", url.port or (443 if url.scheme == "https" else 11434), timeout=900)
     try:
-        response = requests.post(f"{CONFIG.ollama_url.rstrip('/')}/api/chat", json=payload, timeout=600)
-    except requests.ConnectionError as exc:
+        conn.connect()
+    except OSError as exc:
         raise LLMError(f"Ollama is not reachable at {CONFIG.ollama_url}: start the Ollama app") from exc
-    if response.status_code == 404:
-        raise LLMError(f"Ollama model '{CONFIG.ollama_model}' not found: run `ollama pull {CONFIG.ollama_model}`")
-    response.raise_for_status()
-    body = response.json()
-    usage = {"input_tokens": body.get("prompt_eval_count", 0), "output_tokens": body.get("eval_count", 0)}
-    return body["message"]["content"], usage
+    if cancel:
+        cancel.sock = conn.sock
+    parts, usage = [], {"input_tokens": 0, "output_tokens": 0}
+    try:
+        if cancel:
+            cancel.check()
+        conn.request("POST", (url.path.rstrip("/") or "") + "/api/chat", body=json.dumps(payload),
+                     headers={"Content-Type": "application/json"})
+        response = conn.getresponse()
+        if response.status == 404:
+            raise LLMError(f"Ollama model '{CONFIG.ollama_model}' not found: run `ollama pull {CONFIG.ollama_model}`")
+        if response.status >= 400:
+            raise LLMError(f"Ollama HTTP {response.status}: {response.read()[:300].decode(errors='replace')}")
+        for line in response:
+            if cancel:
+                cancel.check()
+            line = line.strip()
+            if not line:
+                continue
+            chunk = json.loads(line)
+            if chunk.get("error"):
+                raise LLMError(f"Ollama error: {chunk['error']}")
+            parts.append(chunk.get("message", {}).get("content", ""))
+            if chunk.get("done"):
+                usage = {"input_tokens": chunk.get("prompt_eval_count", 0), "output_tokens": chunk.get("eval_count", 0)}
+    except LLMError:
+        raise
+    except Exception as exc:                    # socket shut down by cancel(), or a real failure
+        if cancel and cancel.cancelled:
+            raise LLMCancelled("cancelled") from exc
+        raise LLMError(f"Ollama request failed: {exc}") from exc
+    finally:
+        conn.close()
+    if cancel:
+        cancel.check()
+    return "".join(parts), usage
 
 
-def _call(provider: str, system: str, messages: list[dict], json_mode: bool = True) -> tuple[str, dict]:
+def _call(provider: str, system: str, messages: list[dict], json_mode: bool = True,
+          cancel: CancelToken | None = None) -> tuple[str, dict]:
+    if cancel:
+        cancel.check()
     if provider == "anthropic":
         return anthropic_request(system, messages)
     if provider == "ollama":
-        return ollama_request(system, messages, json_mode)
+        return ollama_request(system, messages, json_mode, cancel)
     raise LLMError(f"Unknown AI provider '{provider}'")
 
 
@@ -253,7 +324,7 @@ def rule_based_report(baseline: list[dict], evidence: dict, metric_items: list[d
                 for i in ordered[:6]]
     top = causes[0] if causes else {"service": "unknown", "fault": "unknown"}
     act, confirm = _ACTIONS.get(top["fault"], _ACTIONS["unknown"])
-    summary = (f"Statistics-only ranking (AI disabled): {top['service']} shows the strongest anomaly"
+    summary = (f"Statistics-only ranking: {top['service']} shows the strongest anomaly"
                + (f", pointing to a {top['fault']} fault." if top["fault"] != "unknown" else ".")
                if causes else "No signal crossed the anomaly threshold.")
     return {"summary": summary, "ranked_causes": causes, "timeline": timeline,
@@ -265,22 +336,36 @@ def _cache_key(*parts: str) -> str:
     return hashlib.sha256("\n\x1e".join(parts).encode()).hexdigest()
 
 
-def investigate(evidence: dict, provider: str) -> dict:
+def _cache_file(evidence: dict, provider: str):
+    provider = provider.lower()
+    user = "EVIDENCE PACK:\n" + json.dumps(evidence, indent=1)
+    return CONFIG.cache_dir / f"{_cache_key(provider, model_name(provider), SYSTEM_PROMPT, user)}.json", user
+
+
+def cached_investigation(evidence: dict, provider: str) -> dict | None:
+    """The cached diagnosis for this exact evidence pack, or None. Never calls a model."""
+    cache_file, _ = _cache_file(evidence, provider)
+    if not cache_file.exists():
+        return None
+    stored = json.loads(cache_file.read_text(encoding="utf-8"))
+    return {"report": normalize_report(stored["report"]), "usage": stored.get("usage", {}),
+            "cached": True, "model": model_name(provider)}
+
+
+def investigate(evidence: dict, provider: str, cancel: CancelToken | None = None) -> dict:
     """Ask the model for a diagnosis. Returns {report, usage, cached, model}."""
     provider = provider.lower()
     model = model_name(provider)
-    user = "EVIDENCE PACK:\n" + json.dumps(evidence, indent=1)
-    cache_file = CONFIG.cache_dir / f"{_cache_key(provider, model, SYSTEM_PROMPT, user)}.json"
-    if cache_file.exists():
-        stored = json.loads(cache_file.read_text(encoding="utf-8"))
-        return {"report": normalize_report(stored["report"]), "usage": stored.get("usage", {}),
-                "cached": True, "model": model}
+    cached = cached_investigation(evidence, provider)
+    if cached:
+        return cached
+    cache_file, user = _cache_file(evidence, provider)
 
     messages = [{"role": "user", "content": user}]
     usage_total = {"input_tokens": 0, "output_tokens": 0}
     last_error = None
     for attempt in range(2):                      # retry once if the JSON is invalid
-        text, usage = _call(provider, SYSTEM_PROMPT, messages)
+        text, usage = _call(provider, SYSTEM_PROMPT, messages, cancel=cancel)
         for key in usage_total:
             usage_total[key] += int(usage.get(key) or 0)
         try:

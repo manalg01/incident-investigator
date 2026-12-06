@@ -18,7 +18,7 @@ from .anomaly import (metric_anomalies, trace_table, trace_anomalies, stats_base
                       signal_sigma, TRACE_BUCKET)
 from .logparse import template_changes, log_volume
 from .evidence import build_evidence
-from .llm import investigate, validate, rule_based_report, LLMError
+from .llm import investigate, validate, rule_based_report, LLMError, LLMCancelled
 
 PREPARE_VERSION = "5"   # bump when detection logic changes, to invalidate cache/prepared
 CHART_STEP = 5          # seconds between points in dashboard charts
@@ -132,7 +132,7 @@ def prepare(case_dir: Path, use_cache: bool = True) -> dict:
 
 
 def analyze(case_dir: Path, provider: str = "none", sources: str = "metrics,traces,logs",
-            fallback: bool = False, use_cache: bool = True) -> dict:
+            fallback: bool = False, use_cache: bool = True, cancel=None) -> dict:
     """The full pipeline for one incident.
 
     fallback=True (dashboard): if the AI call fails, show the rule-based report plus the error.
@@ -153,9 +153,11 @@ def analyze(case_dir: Path, provider: str = "none", sources: str = "metrics,trac
         report = rule_based_report(prepared["baseline"], evidence, prepared["metric_items"], prepared["trace_items"])
     else:
         try:
-            result = investigate(evidence, provider)
+            result = investigate(evidence, provider, cancel)
             report, usage, cached = result["report"], result["usage"], result["cached"]
             guardrail_problems = validate(report, evidence)
+        except LLMCancelled:
+            raise
         except (LLMError, OSError, ValueError) as exc:
             if not fallback:
                 raise

@@ -28,16 +28,17 @@ from pydantic import BaseModel, Field
 from src.config import CONFIG, PROVIDERS, FAULT_TYPES, canonical_sources, model_name
 from src.loader import list_cases, case_label, ground_truth
 from src.pipeline import analyze
-from src.llm import chat as llm_chat, LLMError
+from src.llm import chat as llm_chat, cached_investigation, CancelToken, LLMError, LLMCancelled
 
 WEB = ROOT / "web"
 app = FastAPI(title="Incident Investigator", docs_url="/api/docs")
 app.mount("/static", StaticFiles(directory=WEB), name="static")
 
 CASES = list_cases(CONFIG.data_dir)
-_results: dict[tuple, dict] = {}
-_locks: dict[tuple, threading.Lock] = {}
-_locks_guard = threading.Lock()
+_results: dict[tuple, dict] = {}          # finished results, per (case, provider, model, sources)
+_jobs: dict[tuple, dict] = {}             # background AI investigations
+_jobs_lock = threading.Lock()
+_ai_slot = threading.Lock()               # one model call at a time (a local model is CPU-bound)
 
 
 def _case(index: int) -> Path:
@@ -46,8 +47,7 @@ def _case(index: int) -> Path:
     return CASES[index]
 
 
-def _run(index: int, provider: str, sources: str) -> dict:
-    """Analyze once per (case, provider, model, sources); concurrent requests wait for the first."""
+def _key(index: int, provider: str, sources: str) -> tuple:
     provider = provider.lower()
     if provider not in PROVIDERS:
         raise HTTPException(400, f"provider must be one of {PROVIDERS}")
@@ -55,17 +55,78 @@ def _run(index: int, provider: str, sources: str) -> dict:
         sources = canonical_sources(sources)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
-    key = (index, provider, model_name(provider), sources)
-    with _locks_guard:
-        lock = _locks.setdefault(key, threading.Lock())
-    with lock:
-        if key not in _results:
-            result = analyze(_case(index), provider=provider, sources=sources, fallback=True)
-            # An AI failure is shown but not cached, so a retry (e.g. after starting Ollama) works.
-            if result["ai_error"]:
-                return result
-            _results[key] = result
+    _case(index)
+    return (index, provider, model_name(provider), sources)
+
+
+def _ai_worker(key: tuple, job: dict) -> None:
+    index, provider, _, sources = key
+    with _ai_slot:                           # waits while an earlier job is still finishing
+        if job["cancel"].cancelled:
+            job["status"] = "cancelled"
+            return
+        job["status"], job["started"] = "running", time.time()
+        try:
+            result = analyze(CASES[index], provider=provider, sources=sources, fallback=True, cancel=job["cancel"])
+        except LLMCancelled:
+            job["status"] = "cancelled"
+            return
+        except Exception as exc:
+            job.update(status="error", error=f"{type(exc).__name__}: {exc}")
+            return
+    if result["ai_error"]:
+        job.update(status="error", error=result["ai_error"])
+    else:
+        _results[key] = result
+        job.update(status="done", finished=time.time())
+
+
+def _start_ai(key: tuple, retry: bool = False) -> dict:
+    """Start (or reuse) the AI job for this key. The latest request wins: jobs for incidents the
+    user has moved away from are cancelled, so they never queue up behind each other."""
+    with _jobs_lock:
+        for other_key, other in _jobs.items():
+            if other_key != key and other["status"] in ("queued", "running"):
+                other["cancel"].cancel()
+                if other["status"] == "queued":       # never started: report it at once
+                    other["status"] = "cancelled"
+        job = _jobs.get(key)
+        if job and (job["status"] in ("queued", "running", "done") or (job["status"] == "error" and not retry)):
+            return job
+        job = {"status": "queued", "queued": time.time(), "started": None, "error": None, "cancel": CancelToken()}
+        _jobs[key] = job
+        threading.Thread(target=_ai_worker, args=(key, job), daemon=True).start()
+        return job
+
+
+def _job_info(job: dict | None) -> dict:
+    if not job:
+        return {"status": "idle"}
+    since = job["started"] or job["queued"]
+    return {"status": job["status"], "error": job["error"], "elapsed": round(time.time() - since, 1)}
+
+
+def _run(index: int, provider: str, sources: str, retry: bool = False) -> dict:
+    """Return immediately: the AI result if it is finished or cached, otherwise the statistics-only
+    result marked mode='ai-pending' while the AI investigation runs in the background."""
+    key = _key(index, provider, sources)
+    if key in _results:
         return _results[key]
+    provider, sources = key[1], key[3]
+    stats = analyze(CASES[index], provider="none", sources=sources)        # fast: prepare() is cached
+    if provider == "none":
+        _results[key] = stats
+        return stats
+    if cached_investigation(stats["evidence"], provider) is not None:      # answered before: instant
+        result = analyze(CASES[index], provider=provider, sources=sources, fallback=True)
+        if not result["ai_error"]:
+            _results[key] = result
+            return result
+    job = _start_ai(key, retry)
+    if job["status"] == "done" and key in _results:
+        return _results[key]
+    return {**stats, "provider": provider, "model": model_name(provider), "mode": "ai-pending",
+            "ai_job": _job_info(job), "ai_error": job["error"] if job["status"] == "error" else None}
 
 
 # ---------------------------------------------------------------- API
@@ -74,6 +135,7 @@ class AnalyzeRequest(BaseModel):
     case: int = 0
     provider: str = CONFIG.llm_provider
     sources: str = "metrics,traces,logs"
+    retry: bool = False
 
 
 class ChatRequest(AnalyzeRequest):
@@ -128,11 +190,20 @@ def cases():
 @app.post("/api/analyze")
 def api_analyze(body: AnalyzeRequest):
     try:
-        return _run(body.case, body.provider, body.sources)
+        return _run(body.case, body.provider, body.sources, body.retry)
     except HTTPException:
         raise
     except Exception as exc:
         raise HTTPException(500, f"{type(exc).__name__}: {exc}") from exc
+
+
+@app.get("/api/ai/status")
+def ai_status(case: int = 0, provider: str = CONFIG.llm_provider, sources: str = "metrics,traces,logs"):
+    """Polled by the dashboard while an AI investigation runs; includes the result once done."""
+    key = _key(case, provider, sources)
+    if key in _results:
+        return {"status": "done", "result": _results[key]}
+    return _job_info(_jobs.get(key))
 
 
 @app.post("/api/chat")
