@@ -183,7 +183,7 @@ def config():
         "provider": CONFIG.llm_provider if CONFIG.llm_provider in PROVIDERS else "none",
         "providers": list(PROVIDERS),
         "models": {p: model_name(p) for p in PROVIDERS},
-        "anthropic_key_set": bool(CONFIG.anthropic_api_key),
+        "gemini_key_set": bool(CONFIG.gemini_api_key),
         "sources": ["metrics", "traces", "logs"],
         "faults": list(FAULT_TYPES),
         "data_dir": str(CONFIG.data_dir),
@@ -207,7 +207,7 @@ def health():
     except Exception:
         pass
     return {"ollama": ollama, "ollama_model": CONFIG.ollama_model,
-            "anthropic_key_set": bool(CONFIG.anthropic_api_key), "anthropic_model": CONFIG.anthropic_model}
+            "gemini_key_set": bool(CONFIG.gemini_api_key), "gemini_model": CONFIG.gemini_model}
 
 
 @app.get("/api/cases")

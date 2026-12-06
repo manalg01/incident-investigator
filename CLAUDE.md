@@ -10,8 +10,8 @@ College project: AI-assisted root-cause analysis on the RCAEval RE2-OB benchmark
 - `src/anomaly.py` — z-scores vs 10-min normal, 5 s rolling median, onset; `signal_sigma` floors;
   statistics-only baseline; `infer_fault` maps a service's strongest own signal to a fault.
 - `src/evidence.py` — evidence pack with IDs M/T/L, relative times, `assert_no_leak`.
-- `src/llm.py` — prompt, Anthropic (Sonnet 5.5: no temperature param; refusal fallbacks) and
-  Ollama (`/api/chat`, JSON mode), `normalize_report`, `validate` guardrails, cache in `cache/`.
+- `src/llm.py` — prompt, Google Gemini (REST `streamGenerateContent`, SSE, `GEMINI_API_KEY`,
+  default `gemini-3.5-flash-lite`) and Ollama (`/api/chat`, JSON mode, streamed), `normalize_report`, `validate` guardrails, cache in `cache/`.
 - `src/pipeline.py` — `prepare()` (steps 1-3, cached in `cache/prepared/`, bump PREPARE_VERSION when
   detection changes) and `analyze()`.
 - `app.py` — FastAPI server; `web/` — single-page dashboard (vanilla JS + SVG charts, no build step).

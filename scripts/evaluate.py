@@ -8,7 +8,7 @@ the same for the statistics-only baseline, guardrail problems, tokens and time.
   python scripts/evaluate.py                                 # full AI run
   python scripts/evaluate.py --sources metrics               # ablation
   python scripts/evaluate.py --filter /2                     # only repetition 2 (test split)
-  python scripts/evaluate.py --provider anthropic --model claude-haiku-5-5
+  python scripts/evaluate.py --provider gemini --model gemini-3.1-flash-lite
 """
 import argparse
 import csv
@@ -22,8 +22,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-parser.add_argument("--provider", default=None, help="anthropic | ollama | none (default: LLM_PROVIDER in .env)")
-parser.add_argument("--model", default=None, help="override ANTHROPIC_MODEL / OLLAMA_MODEL for this run")
+parser.add_argument("--provider", default=None, help="gemini | ollama | none (default: LLM_PROVIDER in .env)")
+parser.add_argument("--model", default=None, help="override GEMINI_MODEL / OLLAMA_MODEL for this run")
 parser.add_argument("--sources", default="metrics,traces,logs", help="comma list for ablation")
 parser.add_argument("--limit", type=int, default=None, help="only the first N cases")
 parser.add_argument("--filter", dest="case_filter", default=None,
@@ -32,7 +32,7 @@ args = parser.parse_args()
 
 if args.model:  # must be set before src.config is imported
     provider_hint = (args.provider or os.getenv("LLM_PROVIDER", "none")).lower()
-    os.environ["OLLAMA_MODEL" if provider_hint == "ollama" else "ANTHROPIC_MODEL"] = args.model
+    os.environ["OLLAMA_MODEL" if provider_hint == "ollama" else "GEMINI_MODEL"] = args.model
 
 from src.config import CONFIG, canonical_sources, run_name, model_name  # noqa: E402
 from src.loader import list_cases, case_label  # noqa: E402

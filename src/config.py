@@ -25,8 +25,8 @@ class Config:
     cache_dir: Path = Path("/tmp/rca-cache") if IS_SERVERLESS else ROOT / "cache"
     results_dir: Path = ROOT / "results"
     llm_provider: str = os.getenv("LLM_PROVIDER", "none").lower()
-    anthropic_api_key: str = os.getenv("ANTHROPIC_API_KEY", "")
-    anthropic_model: str = os.getenv("ANTHROPIC_MODEL", "claude-sonnet-5-5")
+    gemini_api_key: str = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY", "")
+    gemini_model: str = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
     ollama_url: str = os.getenv("OLLAMA_URL", "http://localhost:11434")
     ollama_model: str = os.getenv("OLLAMA_MODEL", "llama3.1:8b")
     normal_minutes: int = 10        # window before the alert treated as "normal"
@@ -42,14 +42,14 @@ class Config:
 CONFIG = Config()
 
 FAULT_TYPES = ("cpu", "mem", "disk", "socket", "delay", "loss")
-PROVIDERS = ("anthropic", "ollama", "none")
+PROVIDERS = ("gemini", "ollama", "none")
 SOURCES = ("metrics", "traces", "logs")
 
 
 def model_name(provider: str) -> str:
     provider = (provider or "none").lower()
-    if provider == "anthropic":
-        return CONFIG.anthropic_model
+    if provider == "gemini":
+        return CONFIG.gemini_model
     if provider == "ollama":
         return CONFIG.ollama_model
     return "rules"
@@ -67,7 +67,7 @@ def canonical_sources(sources: str) -> str:
 
 
 def run_name(provider: str, sources: str) -> str:
-    """Name used for results files, e.g. 'anthropic-claude-sonnet-5-5_metrics+traces+logs'."""
+    """Name used for results files, e.g. 'gemini-gemini-3.5-flash-lite_metrics+traces+logs'."""
     provider = (provider or "none").lower()
     label = provider if provider == "none" else f"{provider}-{model_name(provider)}"
     label = label.replace(":", "-").replace("/", "-")

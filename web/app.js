@@ -135,7 +135,7 @@ function renderControls() {
   $("#providerSeg").innerHTML = state.config.providers.map((p) => {
     let dot = "";
     if (p === "ollama") dot = `<span class="dot ${ollamaOn ? "on" : "off"}"></span>`;
-    if (p === "anthropic") dot = `<span class="dot ${health.anthropic_key_set ? "on" : "idle"}"></span>`;
+    if (p === "gemini") dot = `<span class="dot ${health.gemini_key_set ? "on" : "idle"}"></span>`;
     const title = p === "none" ? "Statistics only, no AI" : `${p}: ${state.config.models[p]}`;
     return `<button role="radio" aria-checked="${state.provider === p}" class="${state.provider === p ? "on" : ""}" data-p="${p}" title="${esc(title)}">${dot}${p}</button>`;
   }).join("");
@@ -146,7 +146,7 @@ function renderControls() {
 
   $("#engineStatus").innerHTML = `
     <div class="row" title="Ollama ${ollamaOn ? "reachable" : "not reachable"}"><span class="dot ${ollamaOn ? "on" : "off"}"></span><span class="label">ollama · ${esc(health.ollama_model || "")}</span></div>
-    <div class="row" title="Anthropic API key ${health.anthropic_key_set ? "set" : "not set"}"><span class="dot ${health.anthropic_key_set ? "on" : "idle"}"></span><span class="label">claude · ${health.anthropic_key_set ? "key set" : "no key"}</span></div>
+    <div class="row" title="Gemini API key ${health.gemini_key_set ? "set" : "not set"}"><span class="dot ${health.gemini_key_set ? "on" : "idle"}"></span><span class="label">gemini · ${health.gemini_key_set ? esc(health.gemini_model) : "no key"}</span></div>
     <div class="row"><span class="dot on"></span><span class="label">${state.cases.length} incidents loaded</span></div>${state.config?.dataset === "snapshot" ? `<div class="row" title="Precomputed results: the 8 GB raw dataset is not on this server. Ollama and evaluation runs need the local install."><span class="dot warn"></span><span class="label">hosted demo · precomputed</span></div>` : ""}`;
 }
 
@@ -676,7 +676,7 @@ function afterPipeline() {}
 /* ------------------------------------------------------------------ EVALUATION */
 function runLabel(s) {
   const src = (s.sources || "").split(",").map((x) => x[0]?.toUpperCase()).join("+");
-  const who = s.provider === "none" ? "Statistics-only baseline" : `${s.provider === "anthropic" ? "Claude" : "Ollama"} · ${s.model}`;
+  const who = s.provider === "none" ? "Statistics-only baseline" : `${s.provider === "gemini" ? "Gemini" : "Ollama"} · ${s.model}`;
   return { who, src: src || "?", scope: s.limit || s.filter ? `${s.filter ? "filter " + s.filter : ""}${s.limit ? " first " + s.limit : ""}` : "all" };
 }
 
@@ -812,7 +812,7 @@ function afterEvaluation() {
     state.evalProvider = $("#evProvider").value; state.evalSources = $("#evSources").value;
     state.evalLimit = $("#evLimit").value; state.evalFilter = $("#evFilter").value;
     const n = state.evalLimit ? Math.min(+state.evalLimit, state.cases.length) : state.cases.length;
-    $("#evCost").textContent = state.evalProvider === "anthropic" ? `≈ $${(n * 0.013).toFixed(2)} on Claude Sonnet 5.5 (cached cases are free)`
+    $("#evCost").textContent = state.evalProvider === "gemini" ? `Gemini API — a few seconds per case; the free tier has per-minute limits (cached cases are free)`
       : state.evalProvider === "ollama" ? `local model — free, roughly ${Math.ceil(n * 0.5)}–${n * 2} min` : "free · about 5 s per uncached case";
   };
   ["#evProvider", "#evSources", "#evLimit", "#evFilter"].forEach((id) => $(id)?.addEventListener("input", save));
@@ -1026,7 +1026,7 @@ function renderChat() {
   const msgs = state.chats[resultKey()] || [];
   const r = state.result;
   if (!msgs.length) {
-    log.innerHTML = `<div class="chat-empty">Ask about this incident. Answers use only the evidence pack and cite IDs like <span class="ev">M1</span>.<br><br>${state.provider === "none" ? "Pick <b>anthropic</b> or <b>ollama</b> in the top bar to enable chat." : ""}</div>`;
+    log.innerHTML = `<div class="chat-empty">Ask about this incident. Answers use only the evidence pack and cite IDs like <span class="ev">M1</span>.<br><br>${state.provider === "none" ? "Pick <b>gemini</b> or <b>ollama</b> in the top bar to enable chat." : ""}</div>`;
   } else {
     log.innerHTML = msgs.map((m) => {
       if (m.streaming && !m.content) {

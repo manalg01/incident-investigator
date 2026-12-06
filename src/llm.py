@@ -12,6 +12,8 @@ import socket
 import threading
 from urllib.parse import urlparse
 
+import requests
+
 
 from .config import CONFIG, FAULT_TYPES, model_name, SNAPSHOT_DIR, IS_SERVERLESS
 from .anomaly import infer_fault
@@ -65,10 +67,6 @@ _FAULT_SYNONYMS = {
     "packet loss": "loss", "network loss": "loss", "errors": "loss",
 }
 
-# Models that accept the server-side refusal fallback (Claude Haiku 5.5 does not).
-_FALLBACK_MODELS = ("claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5", "claude-fable-5-1", "claude-fable-5-2")
-
-
 class LLMError(RuntimeError):
     pass
 
@@ -105,44 +103,78 @@ class CancelToken:
 
 # ---------------------------------------------------------------- providers
 
-def anthropic_request(system: str, messages: list[dict], max_tokens: int = 8000) -> tuple[str, dict]:
+GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent"
+
+
+def _gemini_error(status: int, body: str) -> LLMError:
     try:
-        import anthropic
-    except ImportError as exc:
-        raise LLMError("The 'anthropic' package is not installed (pip install -r requirements.txt)") from exc
-    # With no key in .env the SDK falls back to other credentials (e.g. `ant auth login`).
-    client = anthropic.Anthropic(api_key=CONFIG.anthropic_api_key or None)
-    model = CONFIG.anthropic_model
-    kwargs = dict(model=model, max_tokens=max_tokens, system=system, messages=messages)
-    try:
-        if model.startswith(_FALLBACK_MODELS):
-            # If a safety classifier declines, the API re-runs the request on a fallback model.
-            response = client.beta.messages.create(
-                betas=["server-side-fallback-2026-07-01"], fallbacks="default", **kwargs)
-        else:
-            response = client.messages.create(**kwargs)
-    except TypeError as exc:                     # the SDK found no key or sign-in at all
-        if "authentication" not in str(exc).lower():
-            raise
+        error = json.loads(body).get("error", {})
+        message, reason = error.get("message", body[:300]), error.get("status", "")
+    except ValueError:
+        message, reason = body[:300], ""
+    where = "the hosting settings (e.g. Vercel → Settings → Environment Variables)" if IS_SERVERLESS else ".env"
+    if status in (400, 401, 403) and ("API key" in message or reason in ("UNAUTHENTICATED", "PERMISSION_DENIED")):
+        return LLMError(f"Gemini rejected the API key: check GEMINI_API_KEY in {where}. ({message[:160]})")
+    if status == 404:
+        return LLMError(f"Gemini model '{CONFIG.gemini_model}' is not available: set GEMINI_MODEL in {where}. "
+                        f"({message[:200]})")
+    if status == 429:
+        return LLMError("Gemini rate limit / free-tier quota hit: wait a minute and retry "
+                        "(finished cases are cached).")
+    return LLMError(f"Gemini API error {status}: {message[:300]}")
+
+
+def gemini_request(system: str, messages: list[dict], json_mode: bool = True,
+                   cancel: CancelToken | None = None, on_token=None) -> tuple[str, dict]:
+    """Google Gemini API (AI Studio key), streamed over server-sent events."""
+    if not CONFIG.gemini_api_key:
         where = "the hosting settings (e.g. Vercel → Settings → Environment Variables)" if IS_SERVERLESS else ".env"
-        raise LLMError(f"No Anthropic API key: set ANTHROPIC_API_KEY in {where}, or pick 'none'.") from exc
-    except anthropic.AuthenticationError as exc:
-        raise LLMError("Anthropic authentication failed: check ANTHROPIC_API_KEY in .env") from exc
-    except anthropic.NotFoundError as exc:
-        raise LLMError(f"Model '{model}' not found: update ANTHROPIC_MODEL in .env") from exc
-    except anthropic.RateLimitError as exc:
-        raise LLMError("Anthropic rate limit hit: wait a minute and retry (finished cases are cached)") from exc
-    except anthropic.BadRequestError as exc:
-        raise LLMError(f"Anthropic rejected the request: {exc.message}") from exc
-    except anthropic.APIStatusError as exc:
-        raise LLMError(f"Anthropic API error {exc.status_code}: {exc.message}") from exc
-    except anthropic.APIConnectionError as exc:
-        raise LLMError("Could not reach the Anthropic API: check your internet connection") from exc
-    if response.stop_reason == "refusal":
-        raise LLMError("The model declined this request (stop_reason=refusal)")
-    text = "".join(block.text for block in response.content if block.type == "text")
-    usage = {"input_tokens": response.usage.input_tokens, "output_tokens": response.usage.output_tokens}
-    return text, usage
+        raise LLMError(f"No Gemini API key: set GEMINI_API_KEY in {where}, or pick 'none'.")
+    config = {"temperature": 0, "maxOutputTokens": 8192}
+    if json_mode:
+        config["responseMimeType"] = "application/json"
+    payload = {
+        "systemInstruction": {"parts": [{"text": system}]},
+        "contents": [{"role": "model" if m["role"] == "assistant" else "user", "parts": [{"text": m["content"]}]}
+                     for m in messages],
+        "generationConfig": config,
+    }
+    try:
+        response = requests.post(GEMINI_URL.format(model=CONFIG.gemini_model), params={"alt": "sse"},
+                                 headers={"x-goog-api-key": CONFIG.gemini_api_key}, json=payload,
+                                 stream=True, timeout=(10, 180))
+    except requests.RequestException as exc:
+        raise LLMError(f"Could not reach the Gemini API: {type(exc).__name__}") from exc
+    parts, usage, finish, blocked = [], {"input_tokens": 0, "output_tokens": 0}, None, None
+    with response:
+        if response.status_code >= 400:
+            raise _gemini_error(response.status_code, response.text)
+        try:
+            for line in response.iter_lines(decode_unicode=True):
+                if cancel:
+                    cancel.check()
+                if not line or not line.startswith("data:"):
+                    continue
+                chunk = json.loads(line[5:])
+                if chunk.get("error"):
+                    raise _gemini_error(int(chunk["error"].get("code", 500)), json.dumps(chunk))
+                blocked = chunk.get("promptFeedback", {}).get("blockReason") or blocked
+                for candidate in chunk.get("candidates", [])[:1]:
+                    finish = candidate.get("finishReason") or finish
+                    for part in candidate.get("content", {}).get("parts", []):
+                        if part.get("text") and not part.get("thought"):
+                            parts.append(part["text"])
+                            if on_token:
+                                on_token(part["text"])
+                meta = chunk.get("usageMetadata")
+                if meta:
+                    usage = {"input_tokens": meta.get("promptTokenCount", 0),
+                             "output_tokens": meta.get("candidatesTokenCount", 0)}
+        except requests.RequestException as exc:
+            raise LLMError(f"The Gemini stream broke off: {type(exc).__name__}") from exc
+    if blocked or finish in ("SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII"):
+        raise LLMError(f"Gemini declined this request ({blocked or finish})")
+    return "".join(parts), usage
 
 
 def ollama_request(system: str, messages: list[dict], json_mode: bool = True,
@@ -164,8 +196,8 @@ def ollama_request(system: str, messages: list[dict], json_mode: bool = True,
     except OSError as exc:
         if IS_SERVERLESS:
             raise LLMError("Ollama runs on your own computer, so it is not available in the hosted demo "
-                           "(answers saved before deploying still show). Pick 'anthropic' (set "
-                           "ANTHROPIC_API_KEY in the hosting settings) or 'none'.") from exc
+                           "(answers saved before deploying still show). Pick 'gemini' (set "
+                           "GEMINI_API_KEY in the hosting settings) or 'none'.") from exc
         raise LLMError(f"Ollama is not reachable at {CONFIG.ollama_url}: start the Ollama app") from exc
     if cancel:
         cancel.sock = conn.sock
@@ -210,14 +242,11 @@ def ollama_request(system: str, messages: list[dict], json_mode: bool = True,
 
 def _call(provider: str, system: str, messages: list[dict], json_mode: bool = True,
           cancel: CancelToken | None = None, on_token=None) -> tuple[str, dict]:
-    """on_token(text) receives the answer as it is generated (Ollama streams; Claude arrives in one piece)."""
+    """on_token(text) receives the answer as it is generated (both providers stream)."""
     if cancel:
         cancel.check()
-    if provider == "anthropic":
-        text, usage = anthropic_request(system, messages)
-        if on_token:
-            on_token(text)
-        return text, usage
+    if provider == "gemini":
+        return gemini_request(system, messages, json_mode, cancel, on_token)
     if provider == "ollama":
         return ollama_request(system, messages, json_mode, cancel, on_token)
     raise LLMError(f"Unknown AI provider '{provider}'")
@@ -423,7 +452,7 @@ def chat(question: str, history: list[dict], context: str, provider: str,
     for every question about the same incident, so Ollama reuses its prompt cache for follow-ups."""
     provider = provider.lower()
     if provider == "none":
-        raise LLMError("The AI engine is set to 'none'. Pick anthropic or ollama in the top bar to chat.")
+        raise LLMError("The AI engine is set to 'none'. Pick gemini or ollama in the top bar to chat.")
     system = CHAT_PROMPT + "\n\nCONTEXT:\n" + context
     messages = [{"role": m["role"], "content": str(m["content"])[:4000]}
                 for m in history[-8:] if m.get("role") in ("user", "assistant") and m.get("content")]

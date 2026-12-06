@@ -24,7 +24,7 @@ version = sys.version_info
 line("OK" if version >= (3, 10) else "FAIL", f"Python {platform.python_version()} (need 3.10+)")
 
 print("2) Packages")
-for package in ("pandas", "numpy", "pyarrow", "drain3", "fastapi", "uvicorn", "requests", "anthropic", "dotenv"):
+for package in ("pandas", "numpy", "pyarrow", "drain3", "fastapi", "uvicorn", "requests", "dotenv"):
     line("OK" if importlib.util.find_spec(package) else "FAIL", package)
 
 print("3) Dataset")
@@ -32,11 +32,10 @@ cases = list_cases(CONFIG.data_dir)
 line("OK" if cases else "FAIL", f"{len(cases)} failure cases found under {CONFIG.data_dir}")
 
 print(f"4) AI provider: {CONFIG.llm_provider}")
-if CONFIG.llm_provider == "anthropic":
-    line("OK" if CONFIG.anthropic_api_key else "WARN",
-         "ANTHROPIC_API_KEY is set in .env" if CONFIG.anthropic_api_key
-         else "ANTHROPIC_API_KEY is empty (fine only if you used `ant auth login`)")
-    line("INFO", f"model = {CONFIG.anthropic_model}")
+if CONFIG.llm_provider == "gemini":
+    line("OK" if CONFIG.gemini_api_key else "FAIL",
+         "GEMINI_API_KEY is set in .env" if CONFIG.gemini_api_key else "GEMINI_API_KEY is empty in .env")
+    line("INFO", f"model = {CONFIG.gemini_model}")
 elif CONFIG.llm_provider == "ollama":
     import requests
     try:
@@ -50,13 +49,13 @@ elif CONFIG.llm_provider == "ollama":
 else:
     line("OK", "AI disabled; statistics-only mode")
 
-if "--ping" in sys.argv and CONFIG.llm_provider in ("anthropic", "ollama"):
+if "--ping" in sys.argv and CONFIG.llm_provider in ("gemini", "ollama"):
     from src.llm import _call, LLMError
     print("5) Live call")
     try:
         text, usage = _call(CONFIG.llm_provider, "Reply with exactly one word.",
                             [{"role": "user", "content": "Reply with exactly: pong"}], json_mode=False)
-        line("OK", f"API call worked with {CONFIG.anthropic_model if CONFIG.llm_provider == 'anthropic' else CONFIG.ollama_model}: {text.strip()!r}")
+        line("OK", f"API call worked with {CONFIG.gemini_model if CONFIG.llm_provider == 'gemini' else CONFIG.ollama_model}: {text.strip()!r}")
     except LLMError as exc:
         line("FAIL", str(exc))
 

@@ -5,7 +5,7 @@ Automated root-cause analysis (RCA) for microservice incidents, evaluated on the
 
 The pipeline collects metrics, logs and traces, puts them on one timeline, detects what became
 abnormal with statistics, compresses that into a small evidence pack, and asks an LLM
-(Claude or a local Ollama model) to reason about cause vs. symptom. Every claim must cite an
+(Google Gemini or a local Ollama model) to reason about cause vs. symptom. Every claim must cite an
 evidence ID, and guardrails reject made-up services or evidence.
 
 ```
@@ -15,7 +15,7 @@ evidence ID, and guardrails reject made-up services or evidence.
 3 Detect         src/anomaly.py      z-score vs the 10-min pre-alert normal (5 s rolling median)
                                      + statistics-only baseline ranking
 4 Investigate    src/evidence.py     ~2-4K-char evidence pack with IDs, leak check
-                 src/llm.py          Claude / Ollama, JSON answer, guardrails, cache
+                 src/llm.py          Gemini / Ollama, JSON answer, guardrails, cache
 5 Report         app.py + web/       dashboard, Markdown report, integrated chat
                  scripts/evaluate.py AC@1, AC@3, fault-type accuracy vs ground truth
 ```
@@ -26,7 +26,7 @@ evidence ID, and guardrails reject made-up services or evidence.
 py -3.12 -m venv .venv
 .venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
-Copy-Item .env.example .env        # then pick LLM_PROVIDER = anthropic | ollama | none
+Copy-Item .env.example .env        # then pick LLM_PROVIDER = gemini | ollama | none
 ```
 
 Extract `RE2-OB.zip` (Zenodo record 14590730) so that
@@ -47,7 +47,7 @@ python scripts/evaluate.py                 # full AI run
 python scripts/evaluate.py --sources metrics          # ablation
 python scripts/evaluate.py --sources metrics,logs
 python scripts/evaluate.py --filter /2     # repetition 2 only (honest test split)
-python scripts/evaluate.py --provider anthropic --model claude-haiku-5-5
+python scripts/evaluate.py --provider gemini --model gemini-3.1-flash-lite
 ```
 
 If port 8501 is taken (for example by an old Streamlit app), `app.py` picks the next free port
@@ -64,7 +64,7 @@ python scripts/make_snapshot.py    # re-run after new AI runs or evaluations
 git add snapshot; git commit -m "Update snapshot"; git push
 ```
 
-On the host: set `ANTHROPIC_API_KEY` (and optionally `LLM_PROVIDER=anthropic`) as environment
+On the host: set `GEMINI_API_KEY` (and optionally `LLM_PROVIDER=gemini`) as environment
 variables for live AI answers and chat. Ollama runs only on your own computer, and evaluations need
 the raw dataset, so both are local-only; the hosted dashboard says so instead of failing.
 
@@ -91,7 +91,7 @@ current incident using only its evidence pack. Keys `1`-`6` switch views.
 |---|---|---|---|---|
 | Statistics-only baseline | M+T+L | 72.2% | 98.9% | 40.0% |
 | Llama 3.1 8B (Ollama) | M+T+L | run `python scripts/evaluate.py --provider ollama` | | |
-| Claude Sonnet 5.5 | M+T+L | run `python scripts/evaluate.py --provider anthropic` | | |
+| Gemini 3.5 Flash-Lite | M+T+L | run `python scripts/evaluate.py --provider gemini` | | |
 
 The Evaluation view in the dashboard builds this table automatically from `results/`.
 
