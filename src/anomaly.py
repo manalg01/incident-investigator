@@ -1,76 +1,144 @@
+"""Step 3: statistical anomaly detection and the statistics-only baseline (guide C4).
+
+For each signal, the 10 minutes before the alert define "normal" (mean mu, std sigma).
+After the alert the signal is smoothed with a 5-second rolling median and converted to
+z = (value - mu) / sigma. |z| > 3 is abnormal (3-sigma rule); the first second where that
+happens is the onset, which tells which service went wrong first.
+"""
 import numpy as np
 import pandas as pd
 
+Z_CAP = 9999.0
+TRACE_BUCKET = 15  # seconds
 
-def metric_anomalies(metrics: pd.DataFrame, alert_time: float, threshold: float = 3.0) -> list[dict]:
+
+# Absolute sigma floors for count-like signals. Without them a signal that is exactly 0 during
+# the normal window (e.g. errors) gets sigma ~ 0, and a jump to 7 errors/s scores z = 7000.
+ABS_SIGMA_FLOOR = {"error": 0.5, "errors": 1.0, "workload": 0.5, "disk": 1.0, "latency_p90": 0.1}  # metric latency is in seconds: no absolute floor
+
+
+def signal_sigma(values, mu: float, signal: str = "") -> float:
+    """Std of the normal window with floors: 5% of the mean (a flat signal such as 4 open
+    sockets still gets a finite, meaningful z: 4 -> 6 sockets is z = 10) and an absolute floor."""
+    base = signal.removeprefix("ext-")
+    return max(float(np.std(values)), 0.05 * abs(mu), ABS_SIGMA_FLOOR.get(base, 1e-3))
+
+
+def _round(x: float) -> float:
+    return float(f"{x:.4g}") if np.isfinite(x) else 0.0
+
+
+def metric_anomalies(metrics: pd.DataFrame, alert: float, threshold: float = 3.0,
+                     normal_minutes: int = 10, after_minutes: int = 5, smooth: int = 5) -> list[dict]:
     if metrics.empty or "_time" not in metrics:
         return []
-    normal = metrics[(metrics["_time"] >= alert_time - 600) & (metrics["_time"] < alert_time)]
-    incident = metrics[(metrics["_time"] >= alert_time) & (metrics["_time"] <= alert_time + 300)]
+    t = metrics["_time"].to_numpy()
+    normal_mask = (t >= alert - normal_minutes * 60) & (t < alert)
+    post_mask = (t >= alert) & (t <= alert + after_minutes * 60)
     results = []
-    ignored = {"_time", "time", "timestamp", "date"}
     for column in metrics.columns:
-        if column in ignored:
+        if column == "_time" or "_" not in column:
             continue
-        values = pd.to_numeric(normal[column], errors="coerce").dropna()
-        post = pd.to_numeric(incident[column], errors="coerce").dropna()
-        if len(values) < 5 or len(post) < 5:
+        series = pd.to_numeric(metrics[column], errors="coerce")
+        normal = series[normal_mask].dropna().to_numpy()
+        smoothed = series.rolling(smooth, min_periods=1).median()
+        post = smoothed[post_mask]
+        post = post[post.notna()]
+        if len(normal) < 30 or len(post) < 10:
             continue
-        mu, sigma = float(values.mean()), float(values.std(ddof=0))
-        if sigma < 1e-9:
+        mu = float(normal.mean())
+        sigma = signal_sigma(normal, mu, column.rsplit("_", 1)[1])
+        z = ((post - mu) / sigma).clip(-Z_CAP, Z_CAP)
+        peak_idx = z.abs().idxmax()
+        peak_z = float(z[peak_idx])
+        if abs(peak_z) < threshold:
             continue
-        peak = float(post.max())
-        z = (peak - mu) / sigma
-        if abs(z) < threshold:
-            continue
-        post_window = incident.loc[incident[column].notna()]
-        abnormal = post_window[pd.to_numeric(post_window[column], errors="coerce").sub(mu).div(sigma).abs() > threshold]
-        onset = int(abnormal["_time"].min() - alert_time) if not abnormal.empty else 0
-        parts = str(column).lower().rsplit("_", 1)
-        service = parts[0].replace("service", "service")
-        signal = parts[1] if len(parts) == 2 else str(column)
-        results.append({"service": service, "signal": signal, "normal": mu, "peak": peak, "z": z, "onset": onset})
+        abnormal = z.index[z.abs() > threshold]
+        service, signal = column.rsplit("_", 1)
+        results.append({
+            "service": service, "signal": signal,
+            "normal": _round(mu), "peak": _round(float(post[peak_idx])), "z": round(peak_z, 1),
+            "onset": int(round(t[abnormal[0]] - alert)) if len(abnormal) else 0,
+            "direction": "up" if peak_z > 0 else "down",
+        })
     results.sort(key=lambda x: abs(x["z"]), reverse=True)
     return results
 
 
-def trace_anomalies(traces: pd.DataFrame, alert_time: float, threshold: float = 3.0) -> list[dict]:
+def trace_table(traces: pd.DataFrame, alert: float) -> pd.DataFrame:
+    """~390k spans -> per-service 15 s buckets: p90 latency (ms), error count, request count."""
     if traces.empty:
-        return []
+        return pd.DataFrame(columns=["service", "bucket", "latency_p90", "errors", "requests"])
     df = traces.copy()
-    df["_duration"] = pd.to_numeric(df["duration"], errors="coerce")
-    df["_error"] = df["statusCode"].map(lambda code: 1 if code >= 400 or 1 < code <= 16 else 0)
-    df["_bucket"] = ((df["_time"] - alert_time) // 15).astype(int)
-    grouped = df.groupby(["serviceName", "_bucket"]).agg(
-        p90=("_duration", lambda s: s.quantile(0.90)),
-        errors=("_error", "sum"),
+    df["bucket"] = np.floor((df["_time"] - alert) / TRACE_BUCKET).astype(int)
+    return df.groupby(["service", "bucket"]).agg(
+        latency_p90=("duration_ms", lambda s: s.quantile(0.90)),
+        errors=("error", "sum"),
+        requests=("error", "size"),
     ).reset_index()
+
+
+def trace_anomalies(table: pd.DataFrame, threshold: float = 3.0,
+                    normal_minutes: int = 10, after_minutes: int = 5) -> list[dict]:
+    if table.empty:
+        return []
+    n_normal = normal_minutes * 60 // TRACE_BUCKET
+    n_post = after_minutes * 60 // TRACE_BUCKET
     results = []
-    for (service, metric), group in grouped.groupby(["serviceName", "errors"]):
-        pass
-    for service in grouped["serviceName"].unique():
-        for metric in ("p90", "errors"):
-            series = grouped[grouped["serviceName"] == service].set_index("_bucket")[metric].fillna(0)
-            normal = series[(series.index >= -40) & (series.index < 0)]
-            post = series[(series.index >= 0) & (series.index <= 20)]
-            if len(normal) < 3 or post.empty:
+    for service, group in table.groupby("service"):
+        group = group.set_index("bucket").reindex(range(-n_normal, n_post + 1))
+        for signal in ("latency_p90", "errors"):
+            series = group[signal]
+            if signal == "errors":
+                series = series.fillna(0)
+            normal = series.loc[-n_normal:-1].dropna().to_numpy()
+            post = series.loc[0:n_post].dropna()
+            if len(normal) < 8 or post.empty:
                 continue
-            mu, sigma = float(normal.mean()), float(normal.std(ddof=0))
-            if sigma < 1e-9:
+            mu = float(normal.mean())
+            sigma = signal_sigma(normal, mu, signal)
+            z = ((post - mu) / sigma).clip(-Z_CAP, Z_CAP)
+            peak_b = z.abs().idxmax()
+            peak_z = float(z[peak_b])
+            if abs(peak_z) < threshold:
                 continue
-            peak = float(post.max())
-            z = (peak - mu) / sigma
-            if abs(z) >= threshold:
-                buckets = post.index[post.values - mu > threshold * sigma]
-                onset = int((buckets.min() * 15)) if len(buckets) else 0
-                results.append({"service": str(service), "signal": metric, "normal": mu, "peak": peak, "z": z, "onset": onset})
+            abnormal = z.index[z.abs() > threshold]
+            results.append({
+                "service": str(service), "signal": signal,
+                "normal": _round(mu), "peak": _round(float(post[peak_b])), "z": round(peak_z, 1),
+                "onset": int(abnormal[0] * TRACE_BUCKET) if len(abnormal) else 0,
+                "direction": "up" if peak_z > 0 else "down",
+            })
     results.sort(key=lambda x: abs(x["z"]), reverse=True)
     return results
 
 
-def stats_baseline_ranking(metric_items: list[dict], trace_items: list[dict]) -> list[str]:
-    scores = {}
+def stats_baseline_ranking(metric_items: list[dict], trace_items: list[dict], candidates: set[str]) -> list[dict]:
+    """No-AI baseline: rank services by their single strongest anomaly."""
+    best: dict[str, dict] = {}
     for item in metric_items + trace_items:
         service = item["service"]
-        scores[service] = max(scores.get(service, 0.0), abs(float(item["z"])))
-    return [service for service, _ in sorted(scores.items(), key=lambda pair: pair[1], reverse=True)]
+        if service not in candidates:
+            continue
+        if service not in best or abs(item["z"]) > abs(best[service]["z"]):
+            best[service] = item
+    ranked = sorted(best.values(), key=lambda x: abs(x["z"]), reverse=True)
+    return [{"service": i["service"], "signal": i["signal"], "z": i["z"], "onset": i["onset"]} for i in ranked]
+
+
+# Which fault type a signal usually points to (used by the no-AI report and as an AI hint).
+SIGNAL_TO_FAULT = {
+    "cpu": "cpu", "mem": "mem", "disk": "disk", "socket": "socket",
+    "latency": "delay", "latency_p90": "delay",
+    "error": "loss", "errors": "loss",
+}
+
+
+def infer_fault(service: str, metric_items: list[dict], trace_items: list[dict]) -> str:
+    """Pick the fault matching the service's own strongest *resource* signal, else its latency/errors."""
+    own = [i for i in metric_items + trace_items if i["service"] == service]
+    resource = [i for i in own if i["signal"] in ("cpu", "mem", "disk", "socket") and i["z"] > 0]
+    pool = resource or [i for i in own if i["signal"] in SIGNAL_TO_FAULT]
+    if not pool:
+        return "unknown"
+    return SIGNAL_TO_FAULT[max(pool, key=lambda i: abs(i["z"]))["signal"]]

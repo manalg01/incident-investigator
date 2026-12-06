@@ -1,112 +1,314 @@
+"""Step 4b: AI investigation with guardrails (guide C6).
+
+The model only sees the evidence pack. It must cite evidence IDs, choose services from the
+candidate list and a fault from a fixed list, and reply in JSON. validate() rejects anything
+made up. Responses are cached (hash of provider + model + prompt), so repeats are free.
+"""
 import hashlib
 import json
-from pathlib import Path
+import re
+
 import requests
 
-from .config import CONFIG
+from .config import CONFIG, FAULT_TYPES, model_name
+from .anomaly import infer_fault
+from .evidence import evidence_ids
+from .loader import normalize_service
 
-SYSTEM_PROMPT = """You are a senior SRE investigating a microservice incident.
-Use only the supplied evidence. Do not mention any service or evidence ID outside the pack.
-Failures propagate, so prefer the service with earliest onset and direct CPU, memory, disk,
-socket, or first-hop latency/resource signals over a caller that is only secondarily slow.
-Choose a fault from cpu, mem, disk, socket, delay, loss, unknown.
-Return JSON only with: summary, ranked_causes (service, fault, confidence, evidence, reasoning),
-timeline, suggested_actions, how_to_confirm."""
+ALLOWED_FAULTS = set(FAULT_TYPES) | {"unknown"}
+
+SYSTEM_PROMPT = """You are a senior Site Reliability Engineer investigating an incident in a microservice
+e-commerce application (frontend, cart, checkout, payment, currency, email, shipping, recommendation,
+ad, product catalog, redis). Exactly one service had one injected fault. Find it.
+
+Rules:
+1. Use ONLY the evidence pack. Never invent services, signals or evidence IDs.
+2. Every ranked cause must cite evidence IDs from the pack (M = metric, T = trace, L = log).
+3. Failures propagate: callers of a broken service also look abnormal, often with a BIGGER z-score.
+   The largest number is not automatically the culprit. Prefer the service whose OWN resource signals
+   (cpu, mem, disk, socket) explain the others, or whose anomaly has the EARLIEST onset.
+   frontend calls almost every service, so frontend latency is usually a symptom.
+4. Choose services only from candidate_services.
+5. fault must be one of: cpu, mem, disk, socket, delay, loss, unknown.
+   Hints: cpu = the service's own cpu rises sharply; mem = its own mem climbs steadily;
+   disk = its own disk I/O rises; socket = its own open-socket count rises;
+   delay = its own latency rises (and its callers' latency) while its cpu/mem/disk stay normal;
+   loss = errors, failed or retried calls, latency spikes and lower throughput without resource changes.
+6. Give 1 to 3 ranked causes, most likely first, confidence between 0 and 1.
+
+Reply with JSON only, no prose and no markdown fences, in exactly this shape:
+{
+  "summary": "2-3 sentences in plain English",
+  "ranked_causes": [
+    {"service": "...", "fault": "...", "confidence": 0.0, "evidence": ["M1", "T2"],
+     "reasoning": "why this is the cause and not a symptom"}
+  ],
+  "timeline": [{"time": "T+16s", "event": "..."}],
+  "suggested_actions": ["..."],
+  "how_to_confirm": ["..."]
+}"""
+
+CHAT_PROMPT = """You are the incident-investigation assistant inside an SRE dashboard. Answer the
+engineer's question about THIS incident using only the evidence pack, the statistics-only ranking and the
+diagnosis below. Cite evidence IDs (M1, T2, L3) for every factual claim. If the evidence cannot answer
+the question, say so plainly. Be concise: short paragraphs or bullets, at most about 150 words.
+Do not guess at the ground truth; you do not know it."""
+
+_FAULT_SYNONYMS = {
+    "memory": "mem", "memory leak": "mem", "oom": "mem", "cpu hog": "cpu", "cpu exhaustion": "cpu",
+    "disk io": "disk", "disk i/o": "disk", "diskio": "disk", "io": "disk",
+    "sockets": "socket", "socket exhaustion": "socket",
+    "latency": "delay", "network delay": "delay", "network latency": "delay",
+    "packet loss": "loss", "network loss": "loss", "errors": "loss",
+}
+
+# Models that accept the server-side refusal fallback (Claude Haiku 5.5 does not).
+_FALLBACK_MODELS = ("claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5", "claude-fable-5-1", "claude-fable-5-2")
 
 
-def _prompt(evidence: dict) -> str:
-    return SYSTEM_PROMPT + "\n\nEVIDENCE:\n" + json.dumps(evidence, indent=2)
+class LLMError(RuntimeError):
+    pass
 
 
-def anthropic_request(prompt: str) -> str:
-    if not CONFIG.anthropic_api_key:
-        raise RuntimeError("ANTHROPIC_API_KEY is not set")
+# ---------------------------------------------------------------- providers
+
+def anthropic_request(system: str, messages: list[dict], max_tokens: int = 8000) -> tuple[str, dict]:
     try:
-        from anthropic import Anthropic
+        import anthropic
     except ImportError as exc:
-        raise RuntimeError("anthropic package is not installed") from exc
-    client = Anthropic(api_key=CONFIG.anthropic_api_key)
-    response = client.messages.create(
-        model=CONFIG.anthropic_model,
-        max_tokens=1200,
-        temperature=0,
-        messages=[{"role": "user", "content": prompt}],
-    )
-    return response.content[0].text
+        raise LLMError("The 'anthropic' package is not installed (pip install -r requirements.txt)") from exc
+    # With no key in .env the SDK falls back to other credentials (e.g. `ant auth login`).
+    client = anthropic.Anthropic(api_key=CONFIG.anthropic_api_key or None)
+    model = CONFIG.anthropic_model
+    kwargs = dict(model=model, max_tokens=max_tokens, system=system, messages=messages)
+    try:
+        if model.startswith(_FALLBACK_MODELS):
+            # If a safety classifier declines, the API re-runs the request on a fallback model.
+            response = client.beta.messages.create(
+                betas=["server-side-fallback-2026-07-01"], fallbacks="default", **kwargs)
+        else:
+            response = client.messages.create(**kwargs)
+    except anthropic.AuthenticationError as exc:
+        raise LLMError("Anthropic authentication failed: check ANTHROPIC_API_KEY in .env") from exc
+    except anthropic.NotFoundError as exc:
+        raise LLMError(f"Model '{model}' not found: update ANTHROPIC_MODEL in .env") from exc
+    except anthropic.RateLimitError as exc:
+        raise LLMError("Anthropic rate limit hit: wait a minute and retry (finished cases are cached)") from exc
+    except anthropic.BadRequestError as exc:
+        raise LLMError(f"Anthropic rejected the request: {exc.message}") from exc
+    except anthropic.APIStatusError as exc:
+        raise LLMError(f"Anthropic API error {exc.status_code}: {exc.message}") from exc
+    except anthropic.APIConnectionError as exc:
+        raise LLMError("Could not reach the Anthropic API: check your internet connection") from exc
+    if response.stop_reason == "refusal":
+        raise LLMError("The model declined this request (stop_reason=refusal)")
+    text = "".join(block.text for block in response.content if block.type == "text")
+    usage = {"input_tokens": response.usage.input_tokens, "output_tokens": response.usage.output_tokens}
+    return text, usage
 
 
-def ollama_request(prompt: str) -> str:
-    response = requests.post(
-        f"{CONFIG.ollama_url.rstrip('/')}/api/generate",
-        json={"model": CONFIG.ollama_model, "prompt": prompt, "stream": False, "options": {"temperature": 0}},
-        timeout=600,
-    )
+def ollama_request(system: str, messages: list[dict], json_mode: bool = True) -> tuple[str, dict]:
+    payload = {
+        "model": CONFIG.ollama_model,
+        "messages": [{"role": "system", "content": system}] + messages,
+        "stream": False,
+        "options": {"temperature": 0, "num_ctx": 8192},
+    }
+    if json_mode:
+        payload["format"] = "json"
+    try:
+        response = requests.post(f"{CONFIG.ollama_url.rstrip('/')}/api/chat", json=payload, timeout=600)
+    except requests.ConnectionError as exc:
+        raise LLMError(f"Ollama is not reachable at {CONFIG.ollama_url}: start the Ollama app") from exc
+    if response.status_code == 404:
+        raise LLMError(f"Ollama model '{CONFIG.ollama_model}' not found: run `ollama pull {CONFIG.ollama_model}`")
     response.raise_for_status()
-    return response.json()["response"]
+    body = response.json()
+    usage = {"input_tokens": body.get("prompt_eval_count", 0), "output_tokens": body.get("eval_count", 0)}
+    return body["message"]["content"], usage
 
+
+def _call(provider: str, system: str, messages: list[dict], json_mode: bool = True) -> tuple[str, dict]:
+    if provider == "anthropic":
+        return anthropic_request(system, messages)
+    if provider == "ollama":
+        return ollama_request(system, messages, json_mode)
+    raise LLMError(f"Unknown AI provider '{provider}'")
+
+
+# ---------------------------------------------------------------- parsing & guardrails
 
 def extract_json(text: str) -> dict:
-    text = text.strip()
-    if text.startswith("{"):
-        return json.loads(text)
+    text = re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.M).strip()
     start, end = text.find("{"), text.rfind("}")
-    if start >= 0 and end > start:
-        return json.loads(text[start:end + 1])
-    raise ValueError("Model response did not contain JSON")
+    if start < 0 or end <= start:
+        raise ValueError("Model response did not contain JSON")
+    return json.loads(text[start:end + 1])
+
+
+def _as_list(value) -> list:
+    if value is None:
+        return []
+    if isinstance(value, list):
+        return value
+    if isinstance(value, str):
+        return [value] if value.strip() else []
+    return [value]
+
+
+def normalize_report(report: dict) -> dict:
+    """Tidy the model's JSON into one shape (lists stay lists, synonyms map to fault names)."""
+    causes = []
+    for cause in _as_list(report.get("ranked_causes")):
+        if not isinstance(cause, dict):
+            continue
+        fault = str(cause.get("fault", "unknown")).strip().lower()
+        fault = _FAULT_SYNONYMS.get(fault, fault)
+        cited = cause.get("evidence", [])
+        if isinstance(cited, str):
+            cited = re.findall(r"[MTL]\d+", cited.upper())
+        cited = [str(c).strip().upper() for c in _as_list(cited) if str(c).strip()]
+        confidence = cause.get("confidence")
+        try:
+            confidence = float(confidence)
+            confidence = confidence / 100 if confidence > 1 else confidence
+        except (TypeError, ValueError):
+            confidence = None
+        causes.append({"service": normalize_service(cause.get("service", "")), "fault": fault,
+                       "confidence": confidence, "evidence": cited,
+                       "reasoning": str(cause.get("reasoning", "")).strip()})
+    timeline = []
+    for item in _as_list(report.get("timeline")):
+        if isinstance(item, dict):
+            when = item.get("time") or item.get("onset") or item.get("t") or ""
+            what = item.get("event") or item.get("description") or item.get("signal") or json.dumps(item)
+            timeline.append({"time": str(when), "event": str(what)})
+        else:
+            timeline.append({"time": "", "event": str(item)})
+    return {
+        "summary": str(report.get("summary", "")).strip(),
+        "ranked_causes": causes,
+        "timeline": timeline,
+        "suggested_actions": [str(a) for a in _as_list(report.get("suggested_actions"))],
+        "how_to_confirm": [str(a) for a in _as_list(report.get("how_to_confirm"))],
+    }
 
 
 def validate(report: dict, evidence: dict) -> list[str]:
+    """Guardrails: flag made-up services, unknown evidence IDs, missing citations, invalid faults."""
     problems = []
     services = set(evidence["candidate_services"])
-    evidence_ids = {item["id"] for key in ("metrics", "traces", "logs") for item in evidence[key]}
-    allowed_faults = {"cpu", "mem", "disk", "socket", "delay", "loss", "unknown"}
-    for cause in report.get("ranked_causes", []):
-        if cause.get("service") not in services:
-            problems.append(f"hallucinated service: {cause.get('service')}")
-        if cause.get("fault") not in allowed_faults:
-            problems.append(f"invalid fault: {cause.get('fault')}")
-        cited = cause.get("evidence", [])
-        if isinstance(cited, str):
-            cited = [part.strip() for part in cited.replace(",", " ").split() if part.strip()]
-        elif not isinstance(cited, list):
-            cited = []
-        if not cited:
-            problems.append(f"missing evidence for {cause.get('service')}")
-        for evidence_id in cited:
-            if evidence_id not in evidence_ids:
+    ids = evidence_ids(evidence)
+    causes = report.get("ranked_causes", [])
+    if not causes:
+        problems.append("no ranked causes returned")
+    for cause in causes:
+        name = cause.get("service") or "?"
+        if name not in services:
+            problems.append(f"hallucinated service: {name}")
+        if cause.get("fault") not in ALLOWED_FAULTS:
+            problems.append(f"invalid fault for {name}: {cause.get('fault')}")
+        if not cause.get("evidence"):
+            problems.append(f"no evidence cited for {name}")
+        for evidence_id in cause.get("evidence", []):
+            if evidence_id not in ids:
                 problems.append(f"unknown evidence ID: {evidence_id}")
     return problems
 
 
-def rule_based_report(baseline, metric_items, trace_items, log_items) -> dict:
-    ranked = []
-    for rank, service in enumerate(baseline[:3], 1):
-        evidence = [item["id"] for item in metric_items if item["service"] == service][:4]
-        evidence += [item["id"] for item in trace_items if item["service"] == service][:2]
-        ranked.append({"service": service, "fault": "unknown", "confidence": None,
-                       "evidence": evidence, "reasoning": "Ranked by strongest statistical anomaly."})
-    return {"summary": "Rule-based ranking (AI disabled).",
-            "ranked_causes": ranked,
-            "timeline": ["Anomalies detected after the alert time"],
-            "suggested_actions": ["Inspect the top-ranked service and verify the signal source"],
-            "how_to_confirm": "Compare pre/post-alert metrics and service logs"}
+# ---------------------------------------------------------------- reports
+
+_ACTIONS = {
+    "cpu": ("Check {s} CPU throttling and recent busy loops; scale out or raise its CPU limit.",
+            "Compare {s} CPU usage against its quota (kubectl top pod) and profile the hot path."),
+    "mem": ("Restart or scale {s} to relieve memory pressure; look for a leak in recent changes.",
+            "Watch {s} working-set memory over time; a steady climb without release confirms a leak."),
+    "disk": ("Find the process doing heavy disk I/O in {s}; move or throttle it.",
+             "Check {s} disk read/write bytes per second and I/O wait on its node."),
+    "socket": ("Look for connection leaks in {s}; check connection pooling and timeouts.",
+               "Count open sockets / file descriptors in {s} (ss -s, lsof)."),
+    "delay": ("Inspect network latency to and from {s} (service mesh, tc rules, node network).",
+              "Compare {s} server-side latency with its callers' client-side latency in traces."),
+    "loss": ("Check packet loss and retransmits on {s}'s network path; look at mesh retries and errors.",
+             "Look for TCP retransmits and failed/retried calls to {s} in traces and mesh metrics."),
+    "unknown": ("Inspect the top-ranked service {s} first and verify the signal source.",
+                "Compare pre- and post-alert metrics and logs of {s}."),
+}
 
 
-def investigate(evidence: dict, provider: str = None) -> dict:
-    provider = (provider or CONFIG.llm_provider).lower()
-    prompt = _prompt(evidence)
-    key = hashlib.sha256(prompt.encode()).hexdigest()
-    cache_file = CONFIG.cache_dir / f"{key}.json"
-    CONFIG.cache_dir.mkdir(parents=True, exist_ok=True)
+def rule_based_report(baseline: list[dict], evidence: dict, metric_items: list[dict], trace_items: list[dict]) -> dict:
+    """Report built from statistics only (AI disabled), so the dashboard always has something to show."""
+    items = evidence["metrics"] + evidence["traces"] + evidence["logs"]
+    causes = []
+    for entry in baseline[:3]:
+        service = entry["service"]
+        cited = [i["id"] for i in items if i["service"] == service][:5]
+        fault = infer_fault(service, metric_items, trace_items)
+        causes.append({"service": service, "fault": fault, "confidence": None, "evidence": cited,
+                       "reasoning": f"Strongest statistical anomaly: {entry['signal']} at z = {entry['z']:g} "
+                                    f"(onset T+{entry['onset']}s). Fault guessed from the service's own strongest signal."})
+    ordered = sorted((i for i in evidence["metrics"] + evidence["traces"] if i.get("onset")),
+                     key=lambda i: int(i["onset"].replace("T", "").replace("s", "")))
+    timeline = [{"time": i["onset"], "event": f"{i['service']} {i['signal']} abnormal (z = {i['z']:g}, {i['id']})"}
+                for i in ordered[:6]]
+    top = causes[0] if causes else {"service": "unknown", "fault": "unknown"}
+    act, confirm = _ACTIONS.get(top["fault"], _ACTIONS["unknown"])
+    summary = (f"Statistics-only ranking (AI disabled): {top['service']} shows the strongest anomaly"
+               + (f", pointing to a {top['fault']} fault." if top["fault"] != "unknown" else ".")
+               if causes else "No signal crossed the anomaly threshold.")
+    return {"summary": summary, "ranked_causes": causes, "timeline": timeline,
+            "suggested_actions": [act.format(s=top["service"])],
+            "how_to_confirm": [confirm.format(s=top["service"])]}
+
+
+def _cache_key(*parts: str) -> str:
+    return hashlib.sha256("\n\x1e".join(parts).encode()).hexdigest()
+
+
+def investigate(evidence: dict, provider: str) -> dict:
+    """Ask the model for a diagnosis. Returns {report, usage, cached, model}."""
+    provider = provider.lower()
+    model = model_name(provider)
+    user = "EVIDENCE PACK:\n" + json.dumps(evidence, indent=1)
+    cache_file = CONFIG.cache_dir / f"{_cache_key(provider, model, SYSTEM_PROMPT, user)}.json"
     if cache_file.exists():
-        return json.loads(cache_file.read_text())
-    if provider in ("none", "rule", "statistics"):
-        raise ValueError("AI provider is disabled")
-    raw = anthropic_request(prompt) if provider == "anthropic" else ollama_request(prompt)
-    try:
-        report = extract_json(raw)
-    except Exception:
-        raw = anthropic_request(prompt) if provider == "anthropic" else ollama_request(prompt)
-        report = extract_json(raw)
-    cache_file.write_text(json.dumps(report, indent=2))
-    return report
+        stored = json.loads(cache_file.read_text(encoding="utf-8"))
+        return {"report": normalize_report(stored["report"]), "usage": stored.get("usage", {}),
+                "cached": True, "model": model}
+
+    messages = [{"role": "user", "content": user}]
+    usage_total = {"input_tokens": 0, "output_tokens": 0}
+    last_error = None
+    for attempt in range(2):                      # retry once if the JSON is invalid
+        text, usage = _call(provider, SYSTEM_PROMPT, messages)
+        for key in usage_total:
+            usage_total[key] += int(usage.get(key) or 0)
+        try:
+            raw = extract_json(text)
+            break
+        except (ValueError, json.JSONDecodeError) as exc:
+            last_error = exc
+            messages = messages + [{"role": "assistant", "content": text[:4000]},
+                                   {"role": "user", "content": "That was not valid JSON. Reply again with the JSON object only."}]
+    else:
+        raise LLMError(f"Model returned invalid JSON twice: {last_error}")
+
+    CONFIG.cache_dir.mkdir(parents=True, exist_ok=True)
+    cache_file.write_text(json.dumps({"provider": provider, "model": model, "report": raw,
+                                      "usage": usage_total}, indent=2), encoding="utf-8")
+    return {"report": normalize_report(raw), "usage": usage_total, "cached": False, "model": model}
+
+
+def chat(question: str, history: list[dict], context: dict, provider: str) -> dict:
+    """Grounded Q&A about one incident for the dashboard's chat panel."""
+    provider = provider.lower()
+    if provider == "none":
+        raise LLMError("The AI engine is set to 'none'. Pick anthropic or ollama in the top bar to chat.")
+    system = CHAT_PROMPT + "\n\nCONTEXT:\n" + json.dumps(context, indent=1)
+    messages = [{"role": m["role"], "content": str(m["content"])[:4000]}
+                for m in history[-8:] if m.get("role") in ("user", "assistant") and m.get("content")]
+    while messages and messages[0]["role"] != "user":
+        messages.pop(0)
+    messages.append({"role": "user", "content": question[:2000]})
+    text, usage = _call(provider, system, messages, json_mode=False)
+    return {"answer": text.strip(), "usage": usage, "model": model_name(provider)}

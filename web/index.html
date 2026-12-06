@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>R.C.A — Incident Investigator</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23ff6a2b'/%3E%3Cpath d='M8 22l5-8 4 5 3-4 4 7' stroke='%230b0b0b' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+<div class="shell" id="shell">
+
+  <!-- ============ SIDEBAR ============ -->
+  <aside class="sidebar" id="sidebar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 32 32"><path d="M6 22l6-9 5 6 4-5 5 8"/></svg>
+      </div>
+      <div class="brand-text">
+        <div class="brand-name">R.C.A<span class="blink">_</span></div>
+        <div class="brand-sub">incident investigator</div>
+      </div>
+    </div>
+
+    <nav class="nav" id="nav">
+      <div class="nav-group">Investigate</div>
+      <a href="#/overview" data-view="overview"><i data-icon="radar"></i><span>Overview</span><kbd>1</kbd></a>
+      <a href="#/timeline" data-view="timeline"><i data-icon="wave"></i><span>Timeline</span><kbd>2</kbd></a>
+      <a href="#/anomalies" data-view="anomalies"><i data-icon="grid"></i><span>Anomalies</span><kbd>3</kbd></a>
+      <a href="#/report" data-view="report"><i data-icon="doc"></i><span>AI Report</span><kbd>4</kbd></a>
+      <div class="nav-group">Measure</div>
+      <a href="#/evaluation" data-view="evaluation"><i data-icon="target"></i><span>Evaluation</span><kbd>5</kbd></a>
+      <div class="nav-group">System</div>
+      <a href="#/pipeline" data-view="pipeline"><i data-icon="flow"></i><span>Pipeline</span><kbd>6</kbd></a>
+    </nav>
+
+    <div class="sidebar-foot">
+      <div class="engine-status" id="engineStatus"></div>
+      <button class="collapse-btn" id="collapseBtn" title="Collapse sidebar"><i data-icon="chevron-left"></i><span>Collapse</span></button>
+    </div>
+  </aside>
+
+  <!-- ============ MAIN ============ -->
+  <div class="main">
+    <header class="topbar">
+      <div class="crumbs">
+        <span class="crumb-dim">Incidents</span><span class="crumb-sep">/</span>
+        <span id="crumbCase" class="crumb-case">—</span>
+      </div>
+
+      <div class="case-picker">
+        <button class="icon-btn" id="prevCase" title="Previous incident  [ "><i data-icon="chevron-left"></i></button>
+        <select id="caseSelect" aria-label="Incident"></select>
+        <button class="icon-btn" id="nextCase" title="Next incident  ] "><i data-icon="chevron-right"></i></button>
+      </div>
+
+      <div class="seg" id="providerSeg" role="radiogroup" aria-label="AI engine"></div>
+
+      <div class="chips" id="sourceChips" role="group" aria-label="Data sources">
+        <button data-src="metrics" title="Metrics">M</button>
+        <button data-src="traces" title="Traces">T</button>
+        <button data-src="logs" title="Logs">L</button>
+      </div>
+
+      <label class="toggle" title="Reveal ground truth (keep off for a blind demo)">
+        <input type="checkbox" id="revealToggle"><span class="track"><span class="knob"></span></span>
+        <span class="toggle-label">Ground truth</span>
+      </label>
+
+      <div class="topbar-right">
+        <button class="btn btn-ghost" id="rerunBtn" title="Run the investigation again"><i data-icon="refresh"></i><span>Re-run</span></button>
+        <button class="btn btn-accent" id="chatBtn" title="Ask the investigator (C)"><i data-icon="chat"></i><span>Ask</span></button>
+        <div class="clock" id="clock">--:--:--</div>
+      </div>
+    </header>
+
+    <div class="status-strip" id="statusStrip"></div>
+
+    <main class="content" id="content"></main>
+  </div>
+
+  <!-- ============ CHAT DRAWER ============ -->
+  <aside class="chat" id="chat" aria-label="Ask the investigator">
+    <div class="chat-head">
+      <div>
+        <div class="eyebrow">Integrated chat</div>
+        <div class="chat-title">Ask the investigator</div>
+      </div>
+      <button class="icon-btn" id="chatClose" title="Close"><i data-icon="x"></i></button>
+    </div>
+    <div class="chat-context" id="chatContext"></div>
+    <div class="chat-log" id="chatLog"></div>
+    <div class="chat-suggest" id="chatSuggest"></div>
+    <form class="chat-form" id="chatForm">
+      <textarea id="chatInput" rows="2" placeholder="Why is this the root cause and not frontend?"></textarea>
+      <button class="btn btn-accent" type="submit" id="chatSend"><i data-icon="send"></i></button>
+    </form>
+  </aside>
+</div>
+
+<div class="tooltip" id="tooltip" role="tooltip"></div>
+<div class="toast" id="toast"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>
