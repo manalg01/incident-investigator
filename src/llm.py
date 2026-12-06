@@ -141,7 +141,7 @@ def anthropic_request(system: str, messages: list[dict], max_tokens: int = 8000)
 
 
 def ollama_request(system: str, messages: list[dict], json_mode: bool = True,
-                   cancel: CancelToken | None = None) -> tuple[str, dict]:
+                   cancel: CancelToken | None = None, on_token=None) -> tuple[str, dict]:
     """Streams the answer over a socket we control, so a call can be cancelled at any moment."""
     payload = {
         "model": CONFIG.ollama_model,
@@ -180,7 +180,10 @@ def ollama_request(system: str, messages: list[dict], json_mode: bool = True,
             chunk = json.loads(line)
             if chunk.get("error"):
                 raise LLMError(f"Ollama error: {chunk['error']}")
-            parts.append(chunk.get("message", {}).get("content", ""))
+            piece = chunk.get("message", {}).get("content", "")
+            parts.append(piece)
+            if piece and on_token:
+                on_token(piece)
             if chunk.get("done"):
                 usage = {"input_tokens": chunk.get("prompt_eval_count", 0), "output_tokens": chunk.get("eval_count", 0)}
     except LLMError:
@@ -197,13 +200,17 @@ def ollama_request(system: str, messages: list[dict], json_mode: bool = True,
 
 
 def _call(provider: str, system: str, messages: list[dict], json_mode: bool = True,
-          cancel: CancelToken | None = None) -> tuple[str, dict]:
+          cancel: CancelToken | None = None, on_token=None) -> tuple[str, dict]:
+    """on_token(text) receives the answer as it is generated (Ollama streams; Claude arrives in one piece)."""
     if cancel:
         cancel.check()
     if provider == "anthropic":
-        return anthropic_request(system, messages)
+        text, usage = anthropic_request(system, messages)
+        if on_token:
+            on_token(text)
+        return text, usage
     if provider == "ollama":
-        return ollama_request(system, messages, json_mode, cancel)
+        return ollama_request(system, messages, json_mode, cancel, on_token)
     raise LLMError(f"Unknown AI provider '{provider}'")
 
 
@@ -384,16 +391,35 @@ def investigate(evidence: dict, provider: str, cancel: CancelToken | None = None
     return {"report": normalize_report(raw), "usage": usage_total, "cached": False, "model": model}
 
 
-def chat(question: str, history: list[dict], context: dict, provider: str) -> dict:
-    """Grounded Q&A about one incident for the dashboard's chat panel."""
+def chat_context(evidence: dict, baseline: list[dict], report: dict) -> str:
+    """Compact JSON context for the chat. A local model reads the prompt at ~20 tokens/s on a CPU, so
+    every token counts: no indentation, and only the parts of the diagnosis a question can be about."""
+    diagnosis = {
+        "summary": report.get("summary", ""),
+        "ranked_causes": [{k: c.get(k) for k in ("service", "fault", "confidence", "evidence", "reasoning")}
+                          for c in report.get("ranked_causes", [])[:3]],
+        "timeline": report.get("timeline", [])[:6],
+    }
+    ranking = [f"{b['service']} {b['signal']} z={b['z']:g} onset T+{b['onset']}s" for b in baseline[:5]]
+    return json.dumps({"evidence_pack": evidence, "statistics_only_ranking": ranking, "diagnosis": diagnosis},
+                      separators=(",", ":"), ensure_ascii=False)
+
+
+def chat(question: str, history: list[dict], context: str, provider: str,
+         on_token=None, cancel: CancelToken | None = None) -> dict:
+    """Grounded Q&A about one incident for the dashboard's chat panel. The system prompt is identical
+    for every question about the same incident, so Ollama reuses its prompt cache for follow-ups."""
     provider = provider.lower()
     if provider == "none":
         raise LLMError("The AI engine is set to 'none'. Pick anthropic or ollama in the top bar to chat.")
-    system = CHAT_PROMPT + "\n\nCONTEXT:\n" + json.dumps(context, indent=1)
+    system = CHAT_PROMPT + "\n\nCONTEXT:\n" + context
     messages = [{"role": m["role"], "content": str(m["content"])[:4000]}
                 for m in history[-8:] if m.get("role") in ("user", "assistant") and m.get("content")]
     while messages and messages[0]["role"] != "user":
         messages.pop(0)
     messages.append({"role": "user", "content": question[:2000]})
-    text, usage = _call(provider, system, messages, json_mode=False)
-    return {"answer": text.strip(), "usage": usage, "model": model_name(provider)}
+    text, usage = _call(provider, system, messages, json_mode=False, cancel=cancel, on_token=on_token)
+    text = text.strip()
+    if not text:
+        raise LLMError("The model returned an empty answer; try asking again.")
+    return {"answer": text, "usage": usage, "model": model_name(provider)}

@@ -9,6 +9,7 @@ No build step and no internet needed (fonts, charts and icons are all local).
 import argparse
 import csv
 import json
+import queue
 import subprocess
 import sys
 import threading
@@ -21,14 +22,14 @@ sys.path.insert(0, str(ROOT))
 
 import requests
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from src.config import CONFIG, PROVIDERS, FAULT_TYPES, canonical_sources, model_name
 from src.loader import list_cases, case_label, ground_truth
 from src.pipeline import analyze
-from src.llm import chat as llm_chat, cached_investigation, CancelToken, LLMError, LLMCancelled
+from src.llm import chat as llm_chat, chat_context, cached_investigation, CancelToken, LLMError, LLMCancelled
 
 WEB = ROOT / "web"
 app = FastAPI(title="Incident Investigator", docs_url="/api/docs")
@@ -38,7 +39,8 @@ CASES = list_cases(CONFIG.data_dir)
 _results: dict[tuple, dict] = {}          # finished results, per (case, provider, model, sources)
 _jobs: dict[tuple, dict] = {}             # background AI investigations
 _jobs_lock = threading.Lock()
-_ai_slot = threading.Lock()               # one model call at a time (a local model is CPU-bound)
+_ai_slot = threading.Lock()               # one local-model call at a time (it is CPU-bound)
+_chat_waiting = [0]                       # chat questions waiting for the slot: they go first
 
 
 def _case(index: int) -> Path:
@@ -59,21 +61,41 @@ def _key(index: int, provider: str, sources: str) -> tuple:
     return (index, provider, model_name(provider), sources)
 
 
+def _job_slot() -> None:
+    """Take the model slot for an investigation, but let waiting chat questions go first."""
+    while True:
+        _ai_slot.acquire()
+        if not _chat_waiting[0]:
+            return
+        _ai_slot.release()
+        time.sleep(0.25)
+
+
 def _ai_worker(key: tuple, job: dict) -> None:
     index, provider, _, sources = key
-    with _ai_slot:                           # waits while an earlier job is still finishing
-        if job["cancel"].cancelled:
-            job["status"] = "cancelled"
-            return
-        job["status"], job["started"] = "running", time.time()
+    while True:
+        _job_slot()                          # waits while an earlier job or a chat answer finishes
         try:
-            result = analyze(CASES[index], provider=provider, sources=sources, fallback=True, cancel=job["cancel"])
-        except LLMCancelled:
-            job["status"] = "cancelled"
-            return
-        except Exception as exc:
-            job.update(status="error", error=f"{type(exc).__name__}: {exc}")
-            return
+            if job.get("abandoned"):
+                job["status"] = "cancelled"
+                return
+            job["status"], job["started"] = "running", time.time()
+            try:
+                result = analyze(CASES[index], provider=provider, sources=sources, fallback=True, cancel=job["cancel"])
+            except LLMCancelled:
+                if job.get("preempted") and not job.get("abandoned"):
+                    # paused for a chat question: start over once the chat answer is done
+                    job.update(status="queued", started=None, preempted=False, cancel=CancelToken(),
+                               queued=time.time())
+                    continue
+                job["status"] = "cancelled"
+                return
+            except Exception as exc:
+                job.update(status="error", error=f"{type(exc).__name__}: {exc}")
+                return
+        finally:
+            _ai_slot.release()
+        break
     if result["ai_error"]:
         job.update(status="error", error=result["ai_error"])
     else:
@@ -87,6 +109,7 @@ def _start_ai(key: tuple, retry: bool = False) -> dict:
     with _jobs_lock:
         for other_key, other in _jobs.items():
             if other_key != key and other["status"] in ("queued", "running"):
+                other["abandoned"] = True
                 other["cancel"].cancel()
                 if other["status"] == "queued":       # never started: report it at once
                     other["status"] = "cancelled"
@@ -208,16 +231,59 @@ def ai_status(case: int = 0, provider: str = CONFIG.llm_provider, sources: str =
 
 @app.post("/api/chat")
 def api_chat(body: ChatRequest):
+    """Streams the answer as NDJSON lines: {"type": "status" | "token" | "done" | "error", ...}.
+    A chat question jumps ahead of a background AI investigation on the local model (which is paused
+    and restarted afterwards), so the person asking never waits minutes for an unrelated job."""
     result = _run(body.case, body.provider, body.sources)
-    context = {"evidence_pack": result["evidence"],
-               "statistics_only_ranking": result["baseline"][:5],
-               "diagnosis": result["report"]}
-    try:
-        return llm_chat(body.question, body.history, context, body.provider)
-    except LLMError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(500, f"{type(exc).__name__}: {exc}") from exc
+    context = chat_context(result["evidence"], result["baseline"], result["report"])
+    provider = body.provider.lower()
+    local = provider == "ollama"
+    events: queue.Queue = queue.Queue()
+    cancel = CancelToken()
+
+    def work():
+        took_slot = False
+        try:
+            if local:
+                with _jobs_lock:
+                    _chat_waiting[0] += 1
+                    running = [j for k, j in _jobs.items() if k[1] == "ollama" and j["status"] == "running"]
+                    for job in running:
+                        job["preempted"] = True
+                        job["cancel"].cancel()
+                if running:
+                    events.put({"type": "status", "text": "Pausing the background AI investigation…"})
+                _ai_slot.acquire()
+                took_slot = True
+            events.put({"type": "status", "text": "Reading the evidence…" if local else "Asking the model…"})
+            answer = llm_chat(body.question, body.history, context, provider,
+                              on_token=lambda t: events.put({"type": "token", "text": t}), cancel=cancel)
+            events.put({"type": "done", **answer})
+        except LLMCancelled:
+            pass
+        except LLMError as exc:
+            events.put({"type": "error", "text": str(exc)})
+        except Exception as exc:
+            events.put({"type": "error", "text": f"{type(exc).__name__}: {exc}"})
+        finally:
+            if took_slot:
+                _ai_slot.release()
+            if local:
+                with _jobs_lock:
+                    _chat_waiting[0] -= 1
+            events.put(None)
+
+    threading.Thread(target=work, daemon=True).start()
+
+    def stream():
+        try:
+            while (item := events.get()) is not None:
+                yield json.dumps(item) + "\n"
+        finally:                              # browser went away: stop generating
+            cancel.cancel()
+
+    return StreamingResponse(stream(), media_type="application/x-ndjson",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 def _markdown(result: dict, reveal: bool, index: int) -> str:
@@ -352,6 +418,23 @@ def stop_evaluation():
         process.terminate()
     return {"stopped": True}
 
+
+def _launched_by_streamlit() -> bool:
+    if "streamlit" not in sys.modules:
+        return False
+    try:
+        from streamlit.runtime import exists
+        return exists()
+    except Exception:
+        return False
+
+
+if __name__ == "__main__" and _launched_by_streamlit():
+    # `streamlit run app.py` (the old way) would quietly start a second, stale copy of the server
+    import streamlit as st
+    st.error("This dashboard is no longer a Streamlit app. Close this tab, stop Streamlit (Ctrl+C) "
+             "and run:  python app.py  — then open the address it prints.")
+    st.stop()
 
 if __name__ == "__main__":
     import uvicorn

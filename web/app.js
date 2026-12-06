@@ -1022,8 +1022,15 @@ function renderChat() {
   if (!msgs.length) {
     log.innerHTML = `<div class="chat-empty">Ask about this incident. Answers use only the evidence pack and cite IDs like <span class="ev">M1</span>.<br><br>${state.provider === "none" ? "Pick <b>anthropic</b> or <b>ollama</b> in the top bar to enable chat." : ""}</div>`;
   } else {
-    log.innerHTML = msgs.map((m) => `<div class="msg ${m.role}">${m.role === "assistant" ? linkIds(esc(m.content)) : esc(m.content)}${m.meta ? `<div class="msg-meta">${esc(m.meta)}</div>` : ""}</div>`).join("")
-      + (state.chatBusy ? `<div class="msg assistant typing"><span></span><span></span><span></span></div>` : "");
+    log.innerHTML = msgs.map((m) => {
+      if (m.streaming && !m.content) {
+        const secs = Math.round((Date.now() - m.t0) / 1000);
+        const slow = state.provider === "ollama" && secs >= 5 ? " A local model reads the evidence for ~1 min before the first word; follow-up questions are faster." : "";
+        return `<div class="msg assistant pending"><span class="typing"><span></span><span></span><span></span></span><span class="msg-status">${esc(m.status || "Sending…")} · ${secs}s${slow}</span></div>`;
+      }
+      const body = m.role === "assistant" ? linkIds(esc(m.content)) : esc(m.content);
+      return `<div class="msg ${m.role}">${body}${m.streaming ? `<span class="caret"></span>` : ""}${m.meta ? `<div class="msg-meta">${esc(m.meta)}</div>` : ""}</div>`;
+    }).join("");
   }
   log.scrollTop = log.scrollHeight;
   const top = r?.report.ranked_causes[0]?.service;
@@ -1039,18 +1046,65 @@ async function sendChat(question) {
   if (!question || state.chatBusy || !state.result) return;
   const key = resultKey();
   const msgs = (state.chats[key] = state.chats[key] || []);
-  const history = msgs.filter((m) => m.role !== "error").map(({ role, content }) => ({ role, content }));
+  const history = msgs.filter((m) => m.role !== "error" && m.content).map(({ role, content }) => ({ role, content }));
   msgs.push({ role: "user", content: question });
+  const reply = { role: "assistant", content: "", streaming: true, status: "Sending…", t0: Date.now() };
+  msgs.push(reply);
   state.chatBusy = true;
   $("#chatInput").value = "";
   renderChat();
-  const t0 = Date.now();
+  const tick = setInterval(() => { if (!reply.content) renderChat(); }, 1000);
+  const fail = (text) => { msgs.splice(msgs.indexOf(reply), 1); msgs.push({ role: "error", content: text }); };
   try {
-    const res = await api("/api/chat", { method: "POST", body: JSON.stringify({ case: state.caseIdx, provider: state.provider, sources: sourcesParam(), question, history }) });
-    msgs.push({ role: "assistant", content: res.answer, meta: `${res.model} · ${((Date.now() - t0) / 1000).toFixed(1)}s · ${fmtInt(res.usage?.input_tokens)} in / ${fmtInt(res.usage?.output_tokens)} out` });
+    const res = await fetch("/api/chat", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ case: state.caseIdx, provider: state.provider, sources: sourcesParam(), question, history }),
+    });
+    if (!res.ok) {
+      let detail = `${res.status} ${res.statusText}`;
+      try { detail = (await res.json()).detail || detail; } catch { /* not json */ }
+      throw new Error(detail);
+    }
+    if ((res.headers.get("content-type") || "").includes("application/json")) {
+      // a non-streaming answer (e.g. an older server): {answer, usage, model}
+      const ev = await res.json();
+      if (!ev.answer) throw new Error(ev.detail || "The server returned no answer.");
+      reply.content = ev.answer;
+      reply.meta = `${ev.model} · ${((Date.now() - reply.t0) / 1000).toFixed(1)}s · ${fmtInt(ev.usage?.input_tokens)} in / ${fmtInt(ev.usage?.output_tokens)} out`;
+      return;
+    }
+    // NDJSON stream: one event per line (status, token, done, error)
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = "", finished = false;
+    const handle = (ev) => {
+      if (ev.type === "status") reply.status = ev.text;
+      else if (ev.type === "token") reply.content += ev.text;
+      else if (ev.type === "error") { finished = true; fail(ev.text); }
+      else if (ev.type === "done") {
+        finished = true;
+        reply.content = ev.answer;
+        reply.meta = `${ev.model} · ${((Date.now() - reply.t0) / 1000).toFixed(1)}s · ${fmtInt(ev.usage?.input_tokens)} in / ${fmtInt(ev.usage?.output_tokens)} out`;
+      }
+      renderChat();
+    };
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      let nl;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (line) handle(JSON.parse(line));
+      }
+    }
+    if (!finished) fail(reply.content ? "The answer was cut off (the server stopped). Ask again." : "No answer came back from the server. Ask again.");
   } catch (err) {
-    msgs.push({ role: "error", content: err.message });
+    if (msgs.includes(reply)) fail(err.message);
   } finally {
+    clearInterval(tick);
+    reply.streaming = false;
     state.chatBusy = false;
     renderChat();
   }
