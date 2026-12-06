@@ -315,7 +315,7 @@ function modeTag(r) {
 function truthBox(r) {
   const top = r.report.ranked_causes[0];
   const gt = r.ground_truth;
-  if (!state.reveal) return `<div class="truth">${icon("eye")} Ground truth hidden — the system has not been told the answer. Toggle <b>&nbsp;Ground truth&nbsp;</b> in the top bar to reveal.</div>`;
+  if (!state.reveal) return `<div class="truth">${icon("eye")}<span>Ground truth hidden — the system has not been told the answer. Flip the <b>Ground truth</b> switch in the top bar to reveal it.</span></div>`;
   const svcOk = top && top.service === gt.service;
   const faultOk = top && top.fault === gt.fault;
   const inTop3 = r.report.ranked_causes.slice(0, 3).some((c) => c.service === gt.service);

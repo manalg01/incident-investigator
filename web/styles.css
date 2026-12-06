@@ -385,3 +385,73 @@ pre.code { margin: 0; padding: 14px 16px; background: #0f0f0f; border-radius: 0 
 .msg.pending .typing { flex: none; }
 .caret { display: inline-block; width: 7px; height: 14px; margin-left: 2px; vertical-align: -2px; background: var(--accent); animation: blink 1s steps(2) infinite; }
 @keyframes blink { 50% { opacity: 0; } }
+
+/* ================================================================ responsive: tablet */
+@media (max-width: 1100px) and (min-width: 761px) {
+  .shell { --sidebar: 64px; }
+  .brand-text, .nav span, .nav kbd, .collapse-btn, .engine-status .label { display: none; }
+  .nav-group { height: 10px; padding: 0; overflow: hidden; color: transparent; }
+  .brand { justify-content: center; padding-inline: 0; }
+  .nav a { justify-content: center; }
+  .engine-status { align-items: center; }
+}
+
+/* ================================================================ responsive: phone */
+@media (max-width: 760px) {
+  html, body { overflow: hidden; }
+  .shell, .shell.collapsed { grid-template-columns: minmax(0, 1fr); height: 100vh; height: 100dvh; }
+  .main { height: 100vh; height: 100dvh; }
+
+  /* sidebar -> bottom tab bar */
+  .sidebar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 15; flex-direction: row; border-right: 0;
+             border-top: 1px solid var(--line); background: rgba(11,11,11,.97); backdrop-filter: blur(10px);
+             padding-bottom: env(safe-area-inset-bottom); }
+  .brand, .sidebar-foot, .nav-group, .nav kbd { display: none !important; }
+  .nav { flex-direction: row; padding: 4px 4px; gap: 0; overflow: visible; }
+  .nav a { flex: 1 1 0; min-width: 0; flex-direction: column; justify-content: center; gap: 3px; padding: 7px 2px 6px;
+           font-size: 10px; line-height: 1.1; text-align: center; }
+  .shell .nav a span, .shell.collapsed .nav a span { display: block; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+  .nav a i { width: 20px; height: 20px; }
+  .nav a.active { background: none; }
+  .nav a.active::before { left: 28%; right: 28%; top: -4px; bottom: auto; width: auto; height: 3px; border-radius: 0 0 3px 3px; }
+
+  /* top bar -> two compact rows: incident + actions, then engine / sources / ground truth */
+  .topbar { padding: 8px 10px; gap: 8px; row-gap: 8px; }
+  .case-picker { order: 1; flex: 1 1 calc(100% - 96px); min-width: 0; }
+  .case-picker select { flex: 1; min-width: 0; padding: 8px; }
+  .topbar-right { order: 2; margin-left: 0; gap: 6px; }
+  .topbar-right .btn { padding: 0; width: 38px; height: 38px; justify-content: center; }
+  .topbar-right .btn span, .clock { display: none; }
+  .seg { order: 3; } .chips { order: 4; } .toggle { order: 5; margin-left: auto; }
+  .icon-btn { width: 38px; height: 38px; }
+  .seg button { padding: 8px 10px; }
+  .chips button { width: 34px; height: 34px; }
+
+  .status-strip { padding: 8px 12px; flex-wrap: wrap; font-size: 11px; }
+  .status-strip .btn { margin-left: 0 !important; }
+
+  /* content */
+  .content { padding: 14px 12px calc(84px + env(safe-area-inset-bottom)); }
+  .view-head { align-items: flex-start; gap: 10px; margin-bottom: 14px; }
+  .view-title { font-size: 25px; }
+  .view-sub { font-size: 13px; }
+  .hero { padding: 16px; }
+  .hero-service { font-size: clamp(30px, 11vw, 46px); }
+  .grid { gap: 12px; }
+  .panel-head { flex-wrap: wrap; gap: 4px 10px; }
+  .panel-note { white-space: normal; }
+  .form-row { flex-wrap: wrap; }
+  .form-row .field { flex: 1 1 140px; }
+  .form-row .field select, .form-row .field input { width: 100%; min-width: 0; }
+
+  /* chat -> full screen */
+  .shell.chat-open .chat { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; z-index: 30;
+                           border-left: 0; box-shadow: none; }
+  .chat-head, .chat-context, .chat-log, .chat-suggest, .chat-form { min-width: 0; }
+  .chat-form { padding-bottom: calc(12px + env(safe-area-inset-bottom)); }
+  .chat-form textarea { font-size: 16px; }          /* stops iOS zooming into the field */
+  .msg { max-width: 100%; }
+
+  .toast { bottom: calc(76px + env(safe-area-inset-bottom)) !important; max-width: calc(100vw - 24px); }
+  select { font-size: 13px; }
+}
