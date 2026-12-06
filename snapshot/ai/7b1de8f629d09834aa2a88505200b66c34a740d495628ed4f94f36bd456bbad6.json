@@ -1,0 +1,65 @@
+{
+  "provider": "ollama",
+  "model": "llama3.1:8b",
+  "report": {
+    "summary": "The incident started at T+0s with frontend latency anomalies, followed by recommendationservice and cartservice latency issues. The anomaly with the earliest onset and largest z-score is recommendationservice's latency anomaly.",
+    "ranked_causes": [
+      {
+        "service": "recommendationservice",
+        "fault": "delay",
+        "confidence": 0.9,
+        "evidence": [
+          "M1",
+          "T1"
+        ],
+        "reasoning": "recommendationservice's latency anomaly has the earliest onset and largest z-score, indicating a delay fault."
+      },
+      {
+        "service": "cartservice",
+        "fault": "delay",
+        "confidence": 0.7,
+        "evidence": [
+          "M1",
+          "T2"
+        ],
+        "reasoning": "cartservice's latency anomaly is a symptom of recommendationservice's delay fault, as cartservice is a caller of recommendationservice."
+      },
+      {
+        "service": "frontend",
+        "fault": "delay",
+        "confidence": 0.5,
+        "evidence": [
+          "M2",
+          "T2"
+        ],
+        "reasoning": "frontend's latency anomaly is a symptom of recommendationservice's delay fault, as frontend is a caller of recommendationservice."
+      }
+    ],
+    "timeline": [
+      {
+        "time": "T+0s",
+        "event": "frontend latency anomaly starts"
+      },
+      {
+        "time": "T+14s",
+        "event": "recommendationservice latency anomaly starts"
+      },
+      {
+        "time": "T+60s",
+        "event": "paymentservice latency anomaly starts"
+      }
+    ],
+    "suggested_actions": [
+      "Investigate recommendationservice for delay fault",
+      "Check if recommendationservice is dependent on another service"
+    ],
+    "how_to_confirm": [
+      "Check recommendationservice's logs for errors or exceptions",
+      "Verify if recommendationservice's latency anomaly is causing downstream services to fail"
+    ]
+  },
+  "usage": {
+    "input_tokens": 1528,
+    "output_tokens": 394
+  }
+}

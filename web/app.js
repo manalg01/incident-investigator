@@ -147,7 +147,7 @@ function renderControls() {
   $("#engineStatus").innerHTML = `
     <div class="row" title="Ollama ${ollamaOn ? "reachable" : "not reachable"}"><span class="dot ${ollamaOn ? "on" : "off"}"></span><span class="label">ollama · ${esc(health.ollama_model || "")}</span></div>
     <div class="row" title="Anthropic API key ${health.anthropic_key_set ? "set" : "not set"}"><span class="dot ${health.anthropic_key_set ? "on" : "idle"}"></span><span class="label">claude · ${health.anthropic_key_set ? "key set" : "no key"}</span></div>
-    <div class="row"><span class="dot on"></span><span class="label">${state.cases.length} incidents loaded</span></div>`;
+    <div class="row"><span class="dot on"></span><span class="label">${state.cases.length} incidents loaded</span></div>${state.config?.dataset === "snapshot" ? `<div class="row" title="Precomputed results: the 8 GB raw dataset is not on this server. Ollama and evaluation runs need the local install."><span class="dot warn"></span><span class="label">hosted demo · precomputed</span></div>` : ""}`;
 }
 
 function setStatus(kind, html) {

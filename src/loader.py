@@ -4,6 +4,7 @@ Every data source is put on one clock (Unix seconds) and one service naming sche
 which is what makes cross-source correlation possible.
 """
 from pathlib import Path
+import json
 import re
 
 import numpy as np
@@ -17,14 +18,33 @@ _POD_SUFFIX = re.compile(r"-[a-z0-9]{6,10}-[a-z0-9]{5}$|-[a-z0-9]{5}$")
 
 
 def list_cases(data_dir: Path) -> list[Path]:
-    """Every <service>_<fault>/<repetition>/ folder with an inject_time.txt is one incident."""
-    if not Path(data_dir).exists():
-        return []
-    cases = [
-        case for case in Path(data_dir).glob("*/*")
-        if case.is_dir() and case.name.isdigit() and (case / "inject_time.txt").exists()
-    ]
+    """Every <service>_<fault>/<repetition>/ folder with an inject_time.txt is one incident.
+    Without the raw dataset (e.g. on a hosting service), the incidents in snapshot/ are used."""
+    cases = []
+    if Path(data_dir).exists():
+        cases = [
+            case for case in Path(data_dir).glob("*/*")
+            if case.is_dir() and case.name.isdigit() and (case / "inject_time.txt").exists()
+        ]
+    if not cases:
+        cases = [Path(data_dir) / label for label in snapshot_cases()]
     return sorted(cases, key=lambda c: (c.parent.name, int(c.name)))
+
+
+def snapshot_cases() -> list[str]:
+    """Case labels ('checkoutservice_cpu/1', ...) stored in snapshot/cases.json, if present."""
+    from .config import SNAPSHOT_DIR
+    index = SNAPSHOT_DIR / "cases.json"
+    if not index.exists():
+        return []
+    return json.loads(index.read_text(encoding="utf-8"))["cases"]
+
+
+def dataset_mode(data_dir: Path) -> str:
+    """'raw' when the CSVs are on disk, 'snapshot' when only precomputed results are, else 'none'."""
+    if Path(data_dir).exists() and any(Path(data_dir).glob("*/*/inject_time.txt")):
+        return "raw"
+    return "snapshot" if snapshot_cases() else "none"
 
 
 def case_label(case_dir: Path) -> str:

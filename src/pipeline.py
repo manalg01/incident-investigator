@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from .config import CONFIG, canonical_sources, model_name
+from .config import CONFIG, SNAPSHOT_DIR, canonical_sources, model_name
 from .loader import (read_inject_time, read_metrics, read_logs, read_traces, ground_truth,
                      metric_services, is_service, case_label)
 from .anomaly import (metric_anomalies, trace_table, trace_anomalies, stats_baseline_ranking,
@@ -68,9 +68,16 @@ def _trace_charts(table: pd.DataFrame) -> dict:
 def prepare(case_dir: Path, use_cache: bool = True) -> dict:
     """Steps 1-3 for one case. JSON-safe, so it can be cached and served to the dashboard."""
     case_dir = Path(case_dir)
-    cache_file = CONFIG.cache_dir / "prepared" / f"{case_dir.parent.name}_{case_dir.name}_v{PREPARE_VERSION}.json"
+    name = f"{case_dir.parent.name}_{case_dir.name}_v{PREPARE_VERSION}.json"
+    cache_file = CONFIG.cache_dir / "prepared" / name
     if use_cache and cache_file.exists():
         return json.loads(cache_file.read_text(encoding="utf-8"))
+    snapshot_file = SNAPSHOT_DIR / "prepared" / name
+    if not (case_dir / "inject_time.txt").exists():
+        if snapshot_file.exists():           # hosted demo: no raw CSVs, precomputed result instead
+            return json.loads(snapshot_file.read_text(encoding="utf-8"))
+        raise FileNotFoundError(f"No data for {case_label(case_dir)}: neither the raw dataset nor a "
+                                f"snapshot (run scripts/make_snapshot.py after a full evaluation)")
 
     started = time.time()
     alert = read_inject_time(case_dir)

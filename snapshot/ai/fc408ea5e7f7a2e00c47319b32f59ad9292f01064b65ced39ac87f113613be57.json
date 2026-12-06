@@ -1,0 +1,93 @@
+{
+  "provider": "ollama",
+  "model": "llama3.1:8b",
+  "report": {
+    "summary": "An injected fault in the paymentservice caused a delay in its own latency and its callers' latency, while its cpu/mem/disk stay normal.",
+    "ranked_causes": [
+      {
+        "service": "paymentservice",
+        "fault": "delay",
+        "confidence": 0.9,
+        "evidence": [
+          "M2",
+          "M3",
+          "T2"
+        ],
+        "reasoning": "The paymentservice's latency rose sharply (M2, M3) and its callers' latency also rose (T2), while its cpu/mem/disk stay normal."
+      },
+      {
+        "service": "checkoutservice",
+        "fault": "delay",
+        "confidence": 0.7,
+        "evidence": [
+          "M1",
+          "T1"
+        ],
+        "reasoning": "The checkoutservice's latency rose sharply (M1) and its callers' latency also rose (T1), but its cpu/mem/disk stay normal."
+      },
+      {
+        "service": "emailservice",
+        "fault": "delay",
+        "confidence": 0.4,
+        "evidence": [
+          "M2"
+        ],
+        "reasoning": "The emailservice's latency rose (M2), but its callers' latency also rose, and its cpu/mem/disk stay normal."
+      }
+    ],
+    "timeline": [
+      {
+        "time": "T+16s",
+        "event": "Alert triggered"
+      },
+      {
+        "time": "T+27s",
+        "event": "Checkoutservice latency rose"
+      },
+      {
+        "time": "T+34s",
+        "event": "Emailservice and paymentservice latency rose"
+      },
+      {
+        "time": "T+49s",
+        "event": "Shippingservice latency rose"
+      },
+      {
+        "time": "T+65s",
+        "event": "Adservice cpu rose"
+      },
+      {
+        "time": "T+77s",
+        "event": "Currencyservice cpu fell"
+      },
+      {
+        "time": "T+144s",
+        "event": "Paymentservice cpu rose"
+      },
+      {
+        "time": "T+210s",
+        "event": "Paymentservice latency_p90 rose"
+      },
+      {
+        "time": "T+229s",
+        "event": "Frontend cpu fell"
+      },
+      {
+        "time": "T+269s",
+        "event": "Recommendationservice cpu fell"
+      }
+    ],
+    "suggested_actions": [
+      "Investigate paymentservice for the cause of the delay",
+      "Check if paymentservice is experiencing any errors or failed calls"
+    ],
+    "how_to_confirm": [
+      "Check paymentservice's logs for any errors or exceptions",
+      "Verify if paymentservice's cpu/mem/disk are normal"
+    ]
+  },
+  "usage": {
+    "input_tokens": 1458,
+    "output_tokens": 520
+  }
+}

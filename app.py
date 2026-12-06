@@ -26,8 +26,8 @@ from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from src.config import CONFIG, PROVIDERS, FAULT_TYPES, canonical_sources, model_name
-from src.loader import list_cases, case_label, ground_truth
+from src.config import CONFIG, PROVIDERS, FAULT_TYPES, IS_SERVERLESS, SNAPSHOT_DIR, canonical_sources, model_name
+from src.loader import list_cases, case_label, ground_truth, dataset_mode
 from src.pipeline import analyze
 from src.llm import chat as llm_chat, chat_context, cached_investigation, CancelToken, LLMError, LLMCancelled
 
@@ -36,6 +36,7 @@ app = FastAPI(title="Incident Investigator", docs_url="/api/docs")
 app.mount("/static", StaticFiles(directory=WEB), name="static")
 
 CASES = list_cases(CONFIG.data_dir)
+DATASET = dataset_mode(CONFIG.data_dir)    # raw | snapshot (hosted demo) | none
 _results: dict[tuple, dict] = {}          # finished results, per (case, provider, model, sources)
 _jobs: dict[tuple, dict] = {}             # background AI investigations
 _jobs_lock = threading.Lock()
@@ -145,6 +146,11 @@ def _run(index: int, provider: str, sources: str, retry: bool = False) -> dict:
         if not result["ai_error"]:
             _results[key] = result
             return result
+    if IS_SERVERLESS:                       # no background work on serverless hosts: answer inline
+        result = analyze(CASES[index], provider=provider, sources=sources, fallback=True)
+        if not result["ai_error"]:
+            _results[key] = result
+        return result
     job = _start_ai(key, retry)
     if job["status"] == "done" and key in _results:
         return _results[key]
@@ -182,6 +188,8 @@ def config():
         "faults": list(FAULT_TYPES),
         "data_dir": str(CONFIG.data_dir),
         "case_count": len(CASES),
+        "dataset": DATASET,
+        "hosted": IS_SERVERLESS,
         "thresholds": {"z": CONFIG.z_threshold, "normal_minutes": CONFIG.normal_minutes,
                        "after_minutes": CONFIG.after_minutes, "smooth_seconds": CONFIG.smooth_seconds,
                        "log_spike_ratio": CONFIG.log_spike_ratio},
@@ -339,22 +347,30 @@ def _read_csv(path: Path) -> list[dict]:
         return [{k: _num(v) for k, v in row.items()} for row in csv.DictReader(handle)]
 
 
+def _results_dir() -> Path:
+    """results/ when it has runs, otherwise the copy shipped in snapshot/ (hosted demo)."""
+    if any(CONFIG.results_dir.glob("eval_*.csv")):
+        return CONFIG.results_dir
+    return SNAPSHOT_DIR / "results"
+
+
 @app.get("/api/evaluations")
 def evaluations():
     runs = []
-    for path in sorted(CONFIG.results_dir.glob("eval_*.csv"), key=lambda p: p.stat().st_mtime, reverse=True):
+    results_dir = _results_dir()
+    for path in sorted(results_dir.glob("eval_*.csv"), key=lambda p: p.stat().st_mtime, reverse=True):
         name = path.stem[len("eval_"):]
         rows = _read_csv(path)
         if not rows:
             continue
-        summary_path = CONFIG.results_dir / f"summary_{name}.json"
+        summary_path = results_dir / f"summary_{name}.json"
         if summary_path.exists():
             summary = json.loads(summary_path.read_text(encoding="utf-8"))
         else:  # results from an older evaluate.py: compute what we can
             mean = lambda k: round(sum(float(r.get(k) or 0) for r in rows) / len(rows), 3)
             summary = {"name": name, "cases": len(rows),
                        **{k: mean(k) for k in ("ac1", "ac3", "fault_ok", "baseline_ac1", "baseline_ac3") if k in rows[0]}}
-        by_fault_path = CONFIG.results_dir / f"by_fault_{name}.csv"
+        by_fault_path = results_dir / f"by_fault_{name}.csv"
         runs.append({"name": name, "summary": summary, "rows": rows,
                      "by_fault": _read_csv(by_fault_path) if by_fault_path.exists() else []})
     return runs
@@ -379,6 +395,9 @@ def _pump(process):
 
 @app.post("/api/evaluations/run")
 def run_evaluation(body: EvalRequest):
+    if IS_SERVERLESS or DATASET != "raw":
+        raise HTTPException(400, "Evaluations need the raw dataset, so they run only on your own computer "
+                                 "(python scripts/evaluate.py). The hosted demo shows the saved results.")
     if _eval["process"] is not None and _eval["process"].poll() is None:
         raise HTTPException(409, "An evaluation is already running")
     if body.provider not in PROVIDERS:

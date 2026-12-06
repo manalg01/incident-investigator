@@ -1,0 +1,65 @@
+{
+  "provider": "ollama",
+  "model": "llama3.1:8b",
+  "report": {
+    "summary": "An injected fault in the checkout service caused a significant delay in its latency, affecting its callers, including the frontend, cartservice, and paymentservice.",
+    "ranked_causes": [
+      {
+        "service": "checkoutservice",
+        "fault": "delay",
+        "confidence": 0.9,
+        "evidence": [
+          "M1",
+          "T1"
+        ],
+        "reasoning": "The checkout service's latency rose sharply (M1) and its p90 latency (T1) also increased, indicating a delay in its own processing."
+      },
+      {
+        "service": "paymentservice",
+        "fault": "delay",
+        "confidence": 0.7,
+        "evidence": [
+          "M2",
+          "T2"
+        ],
+        "reasoning": "The paymentservice's latency also rose (M2) and its p90 latency (T2) increased, suggesting it was affected by the checkout service's delay."
+      },
+      {
+        "service": "frontend",
+        "fault": "delay",
+        "confidence": 0.5,
+        "evidence": [
+          "M1",
+          "T3"
+        ],
+        "reasoning": "The frontend's latency (M1) and p90 latency (T3) increased, indicating it was affected by the checkout service's delay."
+      }
+    ],
+    "timeline": [
+      {
+        "time": "T+13s",
+        "event": "Checkout service's latency starts to rise"
+      },
+      {
+        "time": "T+255s",
+        "event": "Paymentservice's latency starts to rise"
+      },
+      {
+        "time": "T+300s",
+        "event": "Frontend's latency starts to rise"
+      }
+    ],
+    "suggested_actions": [
+      "Investigate the checkout service's logs and configuration for any issues.",
+      "Check the network and infrastructure for any bottlenecks or issues."
+    ],
+    "how_to_confirm": [
+      "Verify the checkout service's latency and p90 latency metrics.",
+      "Check the paymentservice and frontend's latency and p90 latency metrics."
+    ]
+  },
+  "usage": {
+    "input_tokens": 1665,
+    "output_tokens": 423
+  }
+}

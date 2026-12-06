@@ -1,0 +1,63 @@
+{
+  "provider": "ollama",
+  "model": "llama3.1:8b",
+  "report": {
+    "summary": "A sudden spike in CPU usage and memory consumption in the checkout service is likely the cause of the incident.",
+    "ranked_causes": [
+      {
+        "service": "checkoutservice",
+        "fault": "cpu",
+        "confidence": 0.9,
+        "evidence": [
+          "M1",
+          "M3"
+        ],
+        "reasoning": "The CPU usage and memory consumption of the checkout service spiked sharply at T+16s, indicating a potential resource-intensive issue."
+      },
+      {
+        "service": "checkoutservice",
+        "fault": "mem",
+        "confidence": 0.8,
+        "evidence": [
+          "M3"
+        ],
+        "reasoning": "The memory consumption of the checkout service continued to climb steadily after T+16s, further supporting the theory of a resource-intensive issue."
+      },
+      {
+        "service": "redis",
+        "fault": "cpu",
+        "confidence": 0.4,
+        "evidence": [
+          "M7"
+        ],
+        "reasoning": "The CPU usage of Redis spiked slightly at T+1s, but the impact on the overall system is less clear."
+      }
+    ],
+    "timeline": [
+      {
+        "time": "T+16s",
+        "event": "Checkout service CPU and memory usage spike"
+      },
+      {
+        "time": "T+75s",
+        "event": "Frontend and email service latency increases"
+      },
+      {
+        "time": "T+150s",
+        "event": "Checkout service latency increases"
+      }
+    ],
+    "suggested_actions": [
+      "Investigate the checkout service for resource-intensive issues",
+      "Monitor Redis CPU usage for potential issues"
+    ],
+    "how_to_confirm": [
+      "Check the checkout service logs for errors or resource-intensive operations",
+      "Verify the resource usage of the checkout service"
+    ]
+  },
+  "usage": {
+    "input_tokens": 1524,
+    "output_tokens": 372
+  }
+}

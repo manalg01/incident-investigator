@@ -1,0 +1,65 @@
+{
+  "provider": "ollama",
+  "model": "llama3.1:8b",
+  "report": {
+    "summary": "The incident started with a sharp increase in CPU usage of the checkout service, followed by a steady climb in memory usage. This caused delays and errors in the checkout service, which in turn affected the frontend service.",
+    "ranked_causes": [
+      {
+        "service": "checkoutservice",
+        "fault": "cpu",
+        "confidence": 0.9,
+        "evidence": [
+          "M1",
+          "T1"
+        ],
+        "reasoning": "The sharp increase in CPU usage of the checkout service is the primary cause of the incident. The CPU usage anomaly has the earliest onset and is the largest, indicating a significant issue."
+      },
+      {
+        "service": "checkoutservice",
+        "fault": "mem",
+        "confidence": 0.8,
+        "evidence": [
+          "M12"
+        ],
+        "reasoning": "The steady climb in memory usage of the checkout service is a contributing factor to the incident. The memory usage anomaly is significant and has a moderate confidence level."
+      },
+      {
+        "service": "recommendationservice",
+        "fault": "delay",
+        "confidence": 0.6,
+        "evidence": [
+          "T2"
+        ],
+        "reasoning": "The delay in the recommendations service is a secondary effect of the incident. The latency anomaly in the recommendations service is smaller and has a lower confidence level."
+      }
+    ],
+    "timeline": [
+      {
+        "time": "T+0s",
+        "event": "Incident starts with a sharp increase in CPU usage of the checkout service"
+      },
+      {
+        "time": "T+15s",
+        "event": "Latency anomaly in the recommendations service starts"
+      },
+      {
+        "time": "T+26s",
+        "event": "Memory usage anomaly in the checkout service starts"
+      }
+    ],
+    "suggested_actions": [
+      "Investigate the checkout service for CPU and memory issues",
+      "Check the recommendations service for latency issues",
+      "Monitor the frontend service for errors and delays"
+    ],
+    "how_to_confirm": [
+      "Verify the CPU and memory usage of the checkout service",
+      "Check the latency of the recommendations service",
+      "Monitor the frontend service for errors and delays"
+    ]
+  },
+  "usage": {
+    "input_tokens": 1736,
+    "output_tokens": 419
+  }
+}

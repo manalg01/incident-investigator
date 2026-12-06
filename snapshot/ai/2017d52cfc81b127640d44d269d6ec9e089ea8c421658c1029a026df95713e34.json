@@ -1,0 +1,56 @@
+{
+  "provider": "ollama",
+  "model": "llama3.1:8b",
+  "report": {
+    "summary": "An injected fault in the checkoutservice caused a sharp rise in its CPU, memory, and socket usage, leading to increased latency and errors in its callers.",
+    "ranked_causes": [
+      {
+        "service": "checkoutservice",
+        "fault": "cpu",
+        "confidence": 0.9,
+        "evidence": [
+          "M1",
+          "M3",
+          "M5"
+        ],
+        "reasoning": "The sudden spike in CPU, memory, and socket usage in checkoutservice indicates a fault in its own resources."
+      },
+      {
+        "service": "redis",
+        "fault": "cpu",
+        "confidence": 0.7,
+        "evidence": [
+          "M7"
+        ],
+        "reasoning": "The decrease in CPU usage in redis could be a symptom of the fault in checkoutservice, as it is a dependent service."
+      },
+      {
+        "service": "cartservice",
+        "fault": "delay",
+        "confidence": 0.4,
+        "evidence": [
+          "M9"
+        ],
+        "reasoning": "The increase in latency in cartservice could be a symptom of the fault in checkoutservice, as it is a dependent service."
+      }
+    ],
+    "timeline": [
+      {
+        "time": "T+16s",
+        "event": "checkoutservice CPU, memory, and socket usage spike"
+      }
+    ],
+    "suggested_actions": [
+      "Investigate the resource usage of checkoutservice",
+      "Check the dependencies of checkoutservice"
+    ],
+    "how_to_confirm": [
+      "Verify the resource usage of checkoutservice",
+      "Check the logs of checkoutservice and its dependent services"
+    ]
+  },
+  "usage": {
+    "input_tokens": 1457,
+    "output_tokens": 315
+  }
+}

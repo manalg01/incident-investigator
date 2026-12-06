@@ -1,0 +1,69 @@
+{
+  "provider": "ollama",
+  "model": "llama3.1:8b",
+  "report": {
+    "summary": "An injected fault in the checkout service caused a sharp increase in CPU usage, leading to increased latency and errors in the service and its callers.",
+    "ranked_causes": [
+      {
+        "service": "checkoutservice",
+        "fault": "cpu",
+        "confidence": 0.9,
+        "evidence": [
+          "M2",
+          "M3"
+        ],
+        "reasoning": "The sharp increase in CPU usage (M2) and latency (M3) in the checkout service indicate a CPU-related fault."
+      },
+      {
+        "service": "recommendationservice",
+        "fault": "delay",
+        "confidence": 0.7,
+        "evidence": [
+          "T2"
+        ],
+        "reasoning": "The increased latency in the recommendations service (T2) suggests a delay-related fault, likely caused by the checkout service's increased latency."
+      },
+      {
+        "service": "frontend",
+        "fault": "delay",
+        "confidence": 0.4,
+        "evidence": [
+          "M1"
+        ],
+        "reasoning": "The high error rate in the frontend service (M1) could be a symptom of the delay-related fault in the recommendations service or the checkout service."
+      }
+    ],
+    "timeline": [
+      {
+        "time": "T+0s",
+        "event": "Alert triggered"
+      },
+      {
+        "time": "T+15s",
+        "event": "Recommendations service latency increases"
+      },
+      {
+        "time": "T+19s",
+        "event": "Checkout service latency increases"
+      },
+      {
+        "time": "T+26s",
+        "event": "Checkout service CPU usage increases"
+      }
+    ],
+    "suggested_actions": [
+      "Investigate the checkout service's CPU usage and latency",
+      "Check the recommendations service for any issues causing delay",
+      "Verify the frontend service's error rate"
+    ],
+    "how_to_confirm": [
+      "Monitor the checkout service's CPU usage and latency",
+      "Check the recommendations service's latency and error rate",
+      "Verify the frontend service's error rate and latency"
+    ]
+  },
+  "usage": {
+    "input_tokens": 1737,
+    "output_tokens": 393
+  }
+}

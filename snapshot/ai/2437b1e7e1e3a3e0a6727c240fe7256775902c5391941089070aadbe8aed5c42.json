@@ -1,0 +1,68 @@
+{
+  "provider": "ollama",
+  "model": "llama3.1:8b",
+  "report": {
+    "summary": "An injected fault in the emailservice caused a sharp increase in its CPU usage, leading to high latency and memory usage. This, in turn, affected the checkoutservice and frontend services.",
+    "ranked_causes": [
+      {
+        "service": "emailservice",
+        "fault": "cpu",
+        "confidence": 0.9,
+        "evidence": [
+          "M2",
+          "T1"
+        ],
+        "reasoning": "The CPU usage of emailservice rose sharply (M2) and its latency_p90 also increased (T1), indicating a CPU-related issue."
+      },
+      {
+        "service": "emailservice",
+        "fault": "mem",
+        "confidence": 0.8,
+        "evidence": [
+          "M4"
+        ],
+        "reasoning": "The memory usage of emailservice climbed steadily (M4), further supporting the CPU-related issue."
+      },
+      {
+        "service": "emailservice",
+        "fault": "delay",
+        "confidence": 0.7,
+        "evidence": [
+          "M1",
+          "T1"
+        ],
+        "reasoning": "The high latency of emailservice (M1 and T1) suggests a delay-related issue, but this is likely a symptom of the CPU-related issue."
+      }
+    ],
+    "timeline": [
+      {
+        "time": "T+9s",
+        "event": "emailservice's CPU usage starts to rise"
+      },
+      {
+        "time": "T+15s",
+        "event": "emailservice's latency_p90 starts to increase"
+      },
+      {
+        "time": "T+22s",
+        "event": "emailservice's latency starts to rise"
+      },
+      {
+        "time": "T+29s",
+        "event": "emailservice's memory usage starts to climb"
+      }
+    ],
+    "suggested_actions": [
+      "Investigate emailservice's CPU usage and memory usage",
+      "Check emailservice's configuration and logs for any issues"
+    ],
+    "how_to_confirm": [
+      "Monitor emailservice's CPU and memory usage in real-time",
+      "Check emailservice's logs for any error messages or warnings"
+    ]
+  },
+  "usage": {
+    "input_tokens": 1529,
+    "output_tokens": 432
+  }
+}

@@ -15,6 +15,8 @@ College project: AI-assisted root-cause analysis on the RCAEval RE2-OB benchmark
 - `src/pipeline.py` — `prepare()` (steps 1-3, cached in `cache/prepared/`, bump PREPARE_VERSION when
   detection changes) and `analyze()`.
 - `app.py` — FastAPI server; `web/` — single-page dashboard (vanilla JS + SVG charts, no build step).
+- `snapshot/` + `scripts/make_snapshot.py` — hosted mode: used when `data/` is missing (`IS_SERVERLESS` →
+  cache in /tmp, AI inline instead of background jobs). Re-run make_snapshot after bumping PREPARE_VERSION.
 - `scripts/evaluate.py` — writes `results/eval_*.csv`, `by_fault_*.csv`, `summary_*.json`.
 
 ## Rules

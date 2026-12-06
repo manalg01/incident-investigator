@@ -9,6 +9,11 @@ ROOT = Path(__file__).resolve().parents[1]
 load_dotenv(ROOT / ".env")
 
 
+# Serverless hosts (Vercel, AWS Lambda): read-only code folder, no raw dataset, no background work.
+IS_SERVERLESS = bool(os.getenv("VERCEL") or os.getenv("AWS_LAMBDA_FUNCTION_NAME"))
+SNAPSHOT_DIR = ROOT / "snapshot"          # precomputed results for hosting (scripts/make_snapshot.py)
+
+
 def _path(value: str) -> Path:
     path = Path(value)
     return path if path.is_absolute() else ROOT / path
@@ -17,7 +22,7 @@ def _path(value: str) -> Path:
 @dataclass(frozen=True)
 class Config:
     data_dir: Path = _path(os.getenv("DATA_DIR", "data/RE2-OB"))
-    cache_dir: Path = ROOT / "cache"
+    cache_dir: Path = Path("/tmp/rca-cache") if IS_SERVERLESS else ROOT / "cache"
     results_dir: Path = ROOT / "results"
     llm_provider: str = os.getenv("LLM_PROVIDER", "none").lower()
     anthropic_api_key: str = os.getenv("ANTHROPIC_API_KEY", "")

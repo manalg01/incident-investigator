@@ -13,7 +13,7 @@ import threading
 from urllib.parse import urlparse
 
 
-from .config import CONFIG, FAULT_TYPES, model_name
+from .config import CONFIG, FAULT_TYPES, model_name, SNAPSHOT_DIR, IS_SERVERLESS
 from .anomaly import infer_fault
 from .evidence import evidence_ids
 from .loader import normalize_service
@@ -121,6 +121,11 @@ def anthropic_request(system: str, messages: list[dict], max_tokens: int = 8000)
                 betas=["server-side-fallback-2026-07-01"], fallbacks="default", **kwargs)
         else:
             response = client.messages.create(**kwargs)
+    except TypeError as exc:                     # the SDK found no key or sign-in at all
+        if "authentication" not in str(exc).lower():
+            raise
+        where = "the hosting settings (e.g. Vercel → Settings → Environment Variables)" if IS_SERVERLESS else ".env"
+        raise LLMError(f"No Anthropic API key: set ANTHROPIC_API_KEY in {where}, or pick 'none'.") from exc
     except anthropic.AuthenticationError as exc:
         raise LLMError("Anthropic authentication failed: check ANTHROPIC_API_KEY in .env") from exc
     except anthropic.NotFoundError as exc:
@@ -157,6 +162,10 @@ def ollama_request(system: str, messages: list[dict], json_mode: bool = True,
     try:
         conn.connect()
     except OSError as exc:
+        if IS_SERVERLESS:
+            raise LLMError("Ollama runs on your own computer, so it is not available in the hosted demo "
+                           "(answers saved before deploying still show). Pick 'anthropic' (set "
+                           "ANTHROPIC_API_KEY in the hosting settings) or 'none'.") from exc
         raise LLMError(f"Ollama is not reachable at {CONFIG.ollama_url}: start the Ollama app") from exc
     if cancel:
         cancel.sock = conn.sock
@@ -350,8 +359,11 @@ def _cache_file(evidence: dict, provider: str):
 
 
 def cached_investigation(evidence: dict, provider: str) -> dict | None:
-    """The cached diagnosis for this exact evidence pack, or None. Never calls a model."""
+    """The cached diagnosis for this exact evidence pack, or None. Never calls a model.
+    Looks in cache/ first, then in the answers shipped with snapshot/ (hosted demo)."""
     cache_file, _ = _cache_file(evidence, provider)
+    if not cache_file.exists():
+        cache_file = SNAPSHOT_DIR / "ai" / cache_file.name
     if not cache_file.exists():
         return None
     stored = json.loads(cache_file.read_text(encoding="utf-8"))

@@ -53,6 +53,21 @@ python scripts/evaluate.py --provider anthropic --model claude-haiku-5-5
 If port 8501 is taken (for example by an old Streamlit app), `app.py` picks the next free port
 and prints it.
 
+## Deploying (Vercel or similar)
+
+The raw dataset (8 GB) cannot go to a hosting service, so the app ships a small `snapshot/`
+(~4 MB: the precomputed steps 1-3 for all 90 incidents, saved AI answers and evaluation results)
+and uses it automatically when `data/` is missing.
+
+```powershell
+python scripts/make_snapshot.py    # re-run after new AI runs or evaluations
+git add snapshot; git commit -m "Update snapshot"; git push
+```
+
+On the host: set `ANTHROPIC_API_KEY` (and optionally `LLM_PROVIDER=anthropic`) as environment
+variables for live AI answers and chat. Ollama runs only on your own computer, and evaluations need
+the raw dataset, so both are local-only; the hosted dashboard says so instead of failing.
+
 ## Dashboard
 
 Dark operator-style single-page app (FastAPI + vanilla JS, no build step, works offline):
