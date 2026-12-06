@@ -39,7 +39,7 @@ def ollama_request(prompt: str) -> str:
     response = requests.post(
         f"{CONFIG.ollama_url.rstrip('/')}/api/generate",
         json={"model": CONFIG.ollama_model, "prompt": prompt, "stream": False, "options": {"temperature": 0}},
-        timeout=120,
+        timeout=600,
     )
     response.raise_for_status()
     return response.json()["response"]
@@ -66,6 +66,10 @@ def validate(report: dict, evidence: dict) -> list[str]:
         if cause.get("fault") not in allowed_faults:
             problems.append(f"invalid fault: {cause.get('fault')}")
         cited = cause.get("evidence", [])
+        if isinstance(cited, str):
+            cited = [part.strip() for part in cited.replace(",", " ").split() if part.strip()]
+        elif not isinstance(cited, list):
+            cited = []
         if not cited:
             problems.append(f"missing evidence for {cause.get('service')}")
         for evidence_id in cited:

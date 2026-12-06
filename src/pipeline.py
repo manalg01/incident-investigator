@@ -21,6 +21,10 @@ def analyze(case_dir: Path, provider: str = "none", sources: str = "metrics,logs
 
     candidate_services = set(metrics.columns)
     candidate_services = {str(c).rsplit("_", 1)[0].replace("frontendservice", "frontend") for c in candidate_services}
+    candidate_services = {
+        name for name in candidate_services
+        if name and not name.startswith("gke-") and not name.startswith("node-") and name not in {"time", "_time"}
+    }
     candidate_services.update(item["service"] for item in metric_items)
     candidate_services.update(item["service"] for item in trace_items)
     candidate_services.update(item["service"] for item in log_items)
