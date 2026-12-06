@@ -190,6 +190,8 @@ def config():
         "case_count": len(CASES),
         "dataset": DATASET,
         "hosted": IS_SERVERLESS,
+        "snapshot_dir": str(SNAPSHOT_DIR),
+        "snapshot_found": (SNAPSHOT_DIR / "cases.json").exists(),
         "thresholds": {"z": CONFIG.z_threshold, "normal_minutes": CONFIG.normal_minutes,
                        "after_minutes": CONFIG.after_minutes, "smooth_seconds": CONFIG.smooth_seconds,
                        "log_spike_ratio": CONFIG.log_spike_ratio},

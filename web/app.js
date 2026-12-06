@@ -262,7 +262,13 @@ function render() {
   hideTip();
   if (state.view === "evaluation") { content.innerHTML = viewEvaluation(); afterEvaluation(); hydrateIcons(content); return; }
   if (state.loading) { content.innerHTML = loadingView(); hydrateIcons(content); return; }
-  if (!state.cases.length) { content.innerHTML = `<div class="empty">No dataset found at <b>${esc(state.config?.data_dir)}</b>.<br>Extract RE2-OB.zip into data/RE2-OB and restart.</div>`; return; }
+  if (!state.cases.length) {
+    const c = state.config || {};
+    content.innerHTML = c.hosted
+      ? `<div class="empty">No incidents on this server.<br>The raw dataset is never deployed; the app needs the precomputed <b>snapshot/</b> folder${c.snapshot_found ? "" : `, which is missing at <b>${esc(c.snapshot_dir)}</b>`}.<br>Run <b>python scripts/make_snapshot.py</b>, commit <b>snapshot/</b> and <b>vercel.json</b> (it bundles the folder), push, and redeploy.</div>`
+      : `<div class="empty">No dataset found at <b>${esc(c.data_dir)}</b>.<br>Extract RE2-OB.zip into data/RE2-OB and restart (or run scripts/make_snapshot.py on a machine that has it).</div>`;
+    return;
+  }
   if (!state.result) { content.innerHTML = `<div class="empty">${state.error ? esc(state.error) : "Pick an incident to investigate."}</div>`; return; }
   content.innerHTML = VIEWS[state.view]();
   hydrateIcons(content);
