@@ -7,10 +7,14 @@ import pandas as pd
 def list_cases(data_dir: Path) -> list[Path]:
     if not data_dir.exists():
         return []
-    return sorted(
-        case for case in data_dir.glob("*/*")
-        if case.is_dir() and (case / "inject_time.txt").exists()
-    )
+    cases = []
+    for case in data_dir.glob("*/*"):
+        if not case.is_dir() or not (case / "inject_time.txt").exists():
+            continue
+        if case.name not in {"1", "2", "3"}:
+            continue
+        cases.append(case)
+    return sorted(cases)
 
 
 def read_inject_time(case_dir: Path) -> float:
