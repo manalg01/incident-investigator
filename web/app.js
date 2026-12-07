@@ -132,7 +132,14 @@ function renderControls() {
 
   const health = state.health || {};
   const ollamaOn = health.ollama?.reachable;
-  $("#providerSeg").innerHTML = state.config.providers.map((p) => {
+  const allProviders = state.config.all_providers || state.config.providers;
+  $("#providerSeg").innerHTML = allProviders.map((p) => {
+    if (!state.config.providers.includes(p)) {     // e.g. Ollama on the hosted demo: shown, but explained
+      const why = p === "ollama"
+        ? "Ollama runs a local model on your own computer, so the hosted demo cannot reach it. Clone the project and run python app.py to use it."
+        : `${p} is not available on this server`;
+      return `<button role="radio" aria-checked="false" aria-disabled="true" class="unavailable" data-p="${p}" title="${esc(why)}"><span class="dot off"></span>${p}</button>`;
+    }
     let dot = "";
     if (p === "ollama") dot = `<span class="dot ${ollamaOn ? "on" : "off"}"></span>`;
     if (p === "gemini") dot = `<span class="dot ${health.gemini_key_set ? "on" : "idle"}"></span>`;
@@ -1129,6 +1136,7 @@ function bind() {
   $("#nextCase").addEventListener("click", () => stepCase(1));
   $("#providerSeg").addEventListener("click", (e) => {
     const b = e.target.closest("button[data-p]");
+    if (b?.classList.contains("unavailable")) return toast(b.title);
     if (!b || b.dataset.p === state.provider) return;
     state.provider = b.dataset.p; persist(); investigate();
   });

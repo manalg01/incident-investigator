@@ -10,6 +10,7 @@ import json
 import re
 import socket
 import threading
+import time
 from urllib.parse import urlparse
 
 import requests
@@ -106,6 +107,15 @@ class CancelToken:
 # ---------------------------------------------------------------- providers
 
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent"
+# Google answers 500/502/503/504 when the model is overloaded ("high demand"): temporary, so retry.
+GEMINI_RETRY_STATUS = {500, 502, 503, 504}
+GEMINI_RETRY_WAITS = (2, 4, 8)          # seconds between attempts: 4 attempts, at most ~14 s of waiting
+
+
+class _GeminiBusy(Exception):
+    def __init__(self, status: int, body: str):
+        super().__init__(status)
+        self.status, self.body = status, body
 
 
 def _gemini_error(status: int, body: str) -> LLMError:
@@ -123,6 +133,11 @@ def _gemini_error(status: int, body: str) -> LLMError:
     if status == 429:
         return LLMError("Gemini rate limit / free-tier quota hit: wait a minute and retry "
                         "(finished cases are cached).")
+    if status in GEMINI_RETRY_STATUS:
+        return LLMError(f"Gemini is overloaded right now (Google returned {status}: '{message[:120]}'), "
+                        f"even after {len(GEMINI_RETRY_WAITS)} retries. This is on Google's side and usually "
+                        "passes within a minute or two: press Retry. If it keeps happening, set GEMINI_MODEL "
+                        f"to another model in {where}.")
     return LLMError(f"Gemini API error {status}: {message[:300]}")
 
 
@@ -141,40 +156,61 @@ def gemini_request(system: str, messages: list[dict], json_mode: bool = True,
                      for m in messages],
         "generationConfig": config,
     }
-    try:
-        response = requests.post(GEMINI_URL.format(model=CONFIG.gemini_model), params={"alt": "sse"},
-                                 headers={"x-goog-api-key": CONFIG.gemini_api_key}, json=payload,
-                                 stream=True, timeout=(10, 180))
-    except requests.RequestException as exc:
-        raise LLMError(f"Could not reach the Gemini API: {type(exc).__name__}") from exc
-    parts, usage, finish, blocked = [], {"input_tokens": 0, "output_tokens": 0}, None, None
-    with response:
-        if response.status_code >= 400:
-            raise _gemini_error(response.status_code, response.text)
+
+    def attempt():
         try:
-            for line in response.iter_lines(decode_unicode=True):
-                if cancel:
-                    cancel.check()
-                if not line or not line.startswith("data:"):
-                    continue
-                chunk = json.loads(line[5:])
-                if chunk.get("error"):
-                    raise _gemini_error(int(chunk["error"].get("code", 500)), json.dumps(chunk))
-                blocked = chunk.get("promptFeedback", {}).get("blockReason") or blocked
-                for candidate in chunk.get("candidates", [])[:1]:
-                    finish = candidate.get("finishReason") or finish
-                    for part in candidate.get("content", {}).get("parts", []):
-                        if part.get("text") and not part.get("thought"):
-                            parts.append(part["text"])
-                            if on_token:
-                                on_token(part["text"])
-                meta = chunk.get("usageMetadata")
-                if meta:
-                    # thinking tokens are billed as output, so they count towards the cost
-                    usage = {"input_tokens": meta.get("promptTokenCount", 0),
-                             "output_tokens": meta.get("candidatesTokenCount", 0) + meta.get("thoughtsTokenCount", 0)}
+            response = requests.post(GEMINI_URL.format(model=CONFIG.gemini_model), params={"alt": "sse"},
+                                     headers={"x-goog-api-key": CONFIG.gemini_api_key}, json=payload,
+                                     stream=True, timeout=(10, 180))
         except requests.RequestException as exc:
-            raise LLMError(f"The Gemini stream broke off: {type(exc).__name__}") from exc
+            raise LLMError(f"Could not reach the Gemini API: {type(exc).__name__}") from exc
+        parts, usage, finish, blocked = [], {"input_tokens": 0, "output_tokens": 0}, None, None
+        with response:
+            if response.status_code in GEMINI_RETRY_STATUS:
+                raise _GeminiBusy(response.status_code, response.text)
+            if response.status_code >= 400:
+                raise _gemini_error(response.status_code, response.text)
+            try:
+                for line in response.iter_lines(decode_unicode=True):
+                    if cancel:
+                        cancel.check()
+                    if not line or not line.startswith("data:"):
+                        continue
+                    chunk = json.loads(line[5:])
+                    if chunk.get("error"):
+                        code = int(chunk["error"].get("code", 500))
+                        if code in GEMINI_RETRY_STATUS and not parts:    # nothing shown yet: safe to retry
+                            raise _GeminiBusy(code, json.dumps(chunk))
+                        raise _gemini_error(code, json.dumps(chunk))
+                    blocked = chunk.get("promptFeedback", {}).get("blockReason") or blocked
+                    for candidate in chunk.get("candidates", [])[:1]:
+                        finish = candidate.get("finishReason") or finish
+                        for part in candidate.get("content", {}).get("parts", []):
+                            if part.get("text") and not part.get("thought"):
+                                parts.append(part["text"])
+                                if on_token:
+                                    on_token(part["text"])
+                    meta = chunk.get("usageMetadata")
+                    if meta:
+                        # thinking tokens are billed as output, so they count towards the cost
+                        usage = {"input_tokens": meta.get("promptTokenCount", 0),
+                                 "output_tokens": meta.get("candidatesTokenCount", 0) + meta.get("thoughtsTokenCount", 0)}
+            except requests.RequestException as exc:
+                raise LLMError(f"The Gemini stream broke off: {type(exc).__name__}") from exc
+        return parts, usage, finish, blocked
+
+    for wait in (*GEMINI_RETRY_WAITS, None):
+        try:
+            parts, usage, finish, blocked = attempt()
+            break
+        except _GeminiBusy as busy:
+            if wait is None:
+                raise _gemini_error(busy.status, busy.body) from None
+            if cancel:                          # wait, but give up at once if the user moves on
+                if cancel._event.wait(wait):
+                    raise LLMCancelled("cancelled")
+            else:
+                time.sleep(wait)
     if blocked or finish in ("SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII"):
         raise LLMError(f"Gemini declined this request ({blocked or finish})")
     return "".join(parts), usage

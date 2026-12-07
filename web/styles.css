@@ -105,6 +105,8 @@ select:focus-visible, button:focus-visible, input:focus-visible, textarea:focus-
 .seg button { background: none; border: 0; padding: 5px 10px; font: 11px var(--mono); text-transform: uppercase; letter-spacing: .08em; color: var(--muted); border-radius: 4px; cursor: pointer; display: flex; align-items: center; gap: 6px; }
 .seg button:hover { color: var(--text); }
 .seg button.on { background: var(--text); color: var(--bg); font-weight: 700; }
+.seg button.unavailable { opacity: .45; cursor: not-allowed; }
+.seg button.unavailable:hover { color: var(--muted); }
 .seg .dot { width: 6px; height: 6px; }
 
 .chips { display: flex; gap: 4px; }

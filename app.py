@@ -246,6 +246,7 @@ def config():
     return {
         "provider": _default_provider(),
         "providers": AVAILABLE,
+        "all_providers": list(PROVIDERS),    # the UI shows the others greyed out, with the reason
         "models": {p: model_name(p) for p in AVAILABLE},
         "can_evaluate": CAN_EVALUATE,
         "ai_limit_per_hour": AI_LIMIT_PER_HOUR if IS_SERVERLESS else None,
