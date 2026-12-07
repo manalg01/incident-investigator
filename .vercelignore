@@ -1,7 +1,9 @@
 # Keep the deployment small: the raw dataset (8 GB) never goes to the host; snapshot/ does.
-data/
-cache/
-results/
+# Patterns are anchored with a leading "/" so they only match at the project root:
+# an unanchored "results/" would also drop snapshot/results/ and empty the Evaluation tab.
+/data/
+/cache/
+/results/
 .venv/
 __pycache__/
 *.zip
