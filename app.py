@@ -7,8 +7,10 @@ A small FastAPI server runs the pipeline and serves a single-page dashboard from
 No build step and no internet needed (fonts, charts and icons are all local).
 """
 import argparse
+import collections
 import csv
 import json
+import os
 import queue
 import subprocess
 import sys
@@ -21,7 +23,7 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
 import requests
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -49,6 +51,52 @@ def _default_provider() -> str:
     if provider == "none" and IS_SERVERLESS and CONFIG.gemini_api_key:
         provider = "gemini"                  # hosted with a key: show AI answers by default
     return provider
+
+
+# ---------------------------------------------------------------- live-AI rate limit (hosted only)
+# A public link would otherwise let anyone spend the Gemini quota. Cached answers are always free;
+# only calls that reach the model count. Kept in memory, so the limit is per server instance: a
+# speed bump, not a billing guarantee (for that, cap the quota in Google AI Studio / Cloud console).
+#   AI_LIMIT_PER_HOUR  live AI calls per visitor (IP) per hour   (default 10; 0 = cached answers only)
+#   AI_LIMIT_PER_DAY   live AI calls per server instance per day (default 200)
+AI_LIMIT_PER_HOUR = int(os.getenv("AI_LIMIT_PER_HOUR", "10"))
+AI_LIMIT_PER_DAY = int(os.getenv("AI_LIMIT_PER_DAY", "200"))
+_ai_calls: dict[str, collections.deque] = collections.defaultdict(collections.deque)
+_ai_calls_all: collections.deque = collections.deque()
+_ai_calls_lock = threading.Lock()
+
+
+def _client_ip(request: Request | None) -> str:
+    if request is None:
+        return "local"
+    forwarded = request.headers.get("x-forwarded-for", "")
+    return forwarded.split(",")[0].strip() or (request.client.host if request.client else "unknown")
+
+
+def _take_ai_call(client: str) -> str | None:
+    """Count one live AI call. Returns None when allowed, otherwise the reason it is refused."""
+    if not IS_SERVERLESS:
+        return None                          # your own computer: no limit
+    if AI_LIMIT_PER_HOUR <= 0:
+        return "Live AI calls are turned off on this demo: only saved answers are shown."
+    now = time.time()
+    with _ai_calls_lock:
+        mine = _ai_calls[client]
+        while mine and now - mine[0] > 3600:
+            mine.popleft()
+        while _ai_calls_all and now - _ai_calls_all[0] > 86400:
+            _ai_calls_all.popleft()
+        if len(_ai_calls_all) >= AI_LIMIT_PER_DAY:
+            return "This demo has used its daily AI allowance: the statistics-only report is shown. Try again tomorrow."
+        if len(mine) >= AI_LIMIT_PER_HOUR:
+            wait = int((3600 - (now - mine[0])) // 60) + 1
+            return (f"AI limit reached ({AI_LIMIT_PER_HOUR} live AI calls per hour per visitor): "
+                    f"the statistics-only report is shown. Try again in about {wait} min.")
+        mine.append(now)
+        _ai_calls_all.append(now)
+    return None
+
+
 _results: dict[tuple, dict] = {}          # finished results, per (case, provider, model, sources)
 _jobs: dict[tuple, dict] = {}             # background AI investigations
 _jobs_lock = threading.Lock()
@@ -142,7 +190,7 @@ def _job_info(job: dict | None) -> dict:
     return {"status": job["status"], "error": job["error"], "elapsed": round(time.time() - since, 1)}
 
 
-def _run(index: int, provider: str, sources: str, retry: bool = False) -> dict:
+def _run(index: int, provider: str, sources: str, retry: bool = False, client: str = "local") -> dict:
     """Return immediately: the AI result if it is finished or cached, otherwise the statistics-only
     result marked mode='ai-pending' while the AI investigation runs in the background."""
     key = _key(index, provider, sources)
@@ -159,6 +207,10 @@ def _run(index: int, provider: str, sources: str, retry: bool = False) -> dict:
             _results[key] = result
             return result
     if IS_SERVERLESS:                       # no background work on serverless hosts: answer inline
+        refused = _take_ai_call(client)
+        if refused:                          # rate-limited: statistics-only report, not cached
+            return {**stats, "provider": provider, "model": model_name(provider), "mode": "rules-fallback",
+                    "ai_error": refused}
         result = analyze(CASES[index], provider=provider, sources=sources, fallback=True)
         if not result["ai_error"]:
             _results[key] = result
@@ -196,6 +248,7 @@ def config():
         "providers": AVAILABLE,
         "models": {p: model_name(p) for p in AVAILABLE},
         "can_evaluate": CAN_EVALUATE,
+        "ai_limit_per_hour": AI_LIMIT_PER_HOUR if IS_SERVERLESS else None,
         "gemini_key_set": bool(CONFIG.gemini_api_key),
         "sources": ["metrics", "traces", "logs"],
         "faults": list(FAULT_TYPES),
@@ -237,9 +290,9 @@ def cases():
 
 
 @app.post("/api/analyze")
-def api_analyze(body: AnalyzeRequest):
+def api_analyze(body: AnalyzeRequest, request: Request):
     try:
-        return _run(body.case, body.provider, body.sources, body.retry)
+        return _run(body.case, body.provider, body.sources, body.retry, client=_client_ip(request))
     except HTTPException:
         raise
     except Exception as exc:
@@ -256,11 +309,14 @@ def ai_status(case: int = 0, provider: str = CONFIG.llm_provider, sources: str =
 
 
 @app.post("/api/chat")
-def api_chat(body: ChatRequest):
+def api_chat(body: ChatRequest, request: Request):
     """Streams the answer as NDJSON lines: {"type": "status" | "token" | "done" | "error", ...}.
     A chat question jumps ahead of a background AI investigation on the local model (which is paused
     and restarted afterwards), so the person asking never waits minutes for an unrelated job."""
-    result = _run(body.case, body.provider, body.sources)
+    client = _client_ip(request)
+    result = _run(body.case, body.provider, body.sources, client=client)
+    if body.provider.lower() != "none" and (refused := _take_ai_call(client)):
+        raise HTTPException(429, refused)
     context = chat_context(result["evidence"], result["baseline"], result["report"])
     provider = body.provider.lower()
     local = provider == "ollama"
@@ -312,12 +368,22 @@ def api_chat(body: ChatRequest):
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
+def _usage_line(result: dict) -> str:
+    usage = result.get("usage") or {}
+    if result["mode"] != "ai":
+        return "none (no AI call)"
+    tokens_in, tokens_out = int(usage.get("input_tokens") or 0), int(usage.get("output_tokens") or 0)
+    return (f"{tokens_in:,} in / {tokens_out:,} out ({tokens_in + tokens_out:,} total)"
+            + (", served from cache" if result.get("cached") else ""))
+
+
 def _markdown(result: dict, reveal: bool, index: int) -> str:
     report = result["report"]
     lines = [f"# Incident investigation report", "",
              f"- **Incident:** {result['case'] if reveal else f'case #{index}'}",
              f"- **Engine:** {result['provider']} ({result['model']}), mode `{result['mode']}`",
              f"- **Data sources:** {result['sources']}",
+             f"- **Tokens:** {_usage_line(result)}",
              f"- **Generated:** {time.strftime('%Y-%m-%d %H:%M')}", "",
              "## Summary", "", report.get("summary", ""), "", "## Ranked root causes", ""]
     for rank, cause in enumerate(report.get("ranked_causes", []), 1):
@@ -343,8 +409,8 @@ def _markdown(result: dict, reveal: bool, index: int) -> str:
 
 @app.get("/api/report.md")
 def report_md(case: int = 0, provider: str = CONFIG.llm_provider, sources: str = "metrics,traces,logs",
-              reveal: bool = False):
-    result = _run(case, provider, sources)
+              reveal: bool = False, request: Request = None):
+    result = _run(case, provider, sources, client=_client_ip(request))
     name = f"incident_report_{case_label(CASES[case]).replace('/', '_') if reveal else 'case' + str(case)}.md"
     return PlainTextResponse(_markdown(result, reveal, case), media_type="text/markdown",
                              headers={"Content-Disposition": f'attachment; filename="{name}"'})

@@ -705,14 +705,14 @@ function viewEvaluation() {
 
 function comparisonTable(runs, sel) {
   return `<table><thead><tr><th>Method</th><th>Data</th><th>Scope</th><th class="num">Cases</th><th class="num">AC@1</th><th class="num">AC@3</th><th class="num">Fault acc.</th>
-    <th class="num">Baseline AC@1</th><th class="num">Baseline AC@3</th><th class="num">Tokens / case</th><th class="num">Guardrail cases</th><th class="num">Errors</th><th>Finished</th></tr></thead><tbody>
+    <th class="num">Baseline AC@1</th><th class="num">Baseline AC@3</th><th class="num">Baseline fault</th><th class="num">Tokens / case</th><th class="num">Guardrail cases</th><th class="num">Errors</th><th>Finished</th></tr></thead><tbody>
     ${runs.map((run) => {
       const s = run.summary; const l = runLabel(s);
       const delta = s.provider !== "none" && s.ac1 != null && s.baseline_ac1 != null ? s.ac1 - s.baseline_ac1 : null;
       return `<tr data-run="${esc(run.name)}" style="cursor:pointer" class="${sel && sel.name === run.name ? "cited" : ""}">
         <td><b>${esc(l.who)}</b></td><td>${esc(l.src)}</td><td class="dim">${esc(l.scope)}</td><td class="num">${s.cases ?? run.rows.length}</td>
         <td class="num"><b>${pct(s.ac1)}</b>${delta != null ? ` <span class="${delta >= 0 ? "good-text" : "bad-text"}">${delta >= 0 ? "▲" : "▼"}${Math.abs(delta * 100).toFixed(1)}</span>` : ""}</td>
-        <td class="num">${pct(s.ac3)}</td><td class="num">${pct(s.fault_ok)}</td><td class="num">${pct(s.baseline_ac1)}</td><td class="num">${pct(s.baseline_ac3)}</td>
+        <td class="num">${pct(s.ac3)}</td><td class="num">${pct(s.fault_ok)}</td><td class="num">${pct(s.baseline_ac1)}</td><td class="num">${pct(s.baseline_ac3)}</td><td class="num">${pct(s.baseline_fault_ok)}</td>
         <td class="num">${s.tokens_per_case != null ? fmtInt(Math.round(s.tokens_per_case)) : "—"}</td><td class="num">${s.guardrail_cases ?? "—"}</td><td class="num">${s.errors ?? "—"}</td>
         <td class="dim">${esc(s.finished_at || "")}</td></tr>`;
     }).join("")}</tbody></table>`;
@@ -728,7 +728,8 @@ function runDetail(run) {
       <div class="tile"><div class="eyebrow">${isAI ? "AI" : "Baseline"} AC@1</div><div class="tile-value">${pct(s.ac1)}</div><div class="tile-sub">${l.who}</div></div>
       <div class="tile"><div class="eyebrow">AC@3</div><div class="tile-value">${pct(s.ac3)}</div><div class="tile-sub">true service in top 3</div></div>
       <div class="tile"><div class="eyebrow">Fault-type accuracy</div><div class="tile-value">${pct(s.fault_ok)}</div><div class="tile-sub">top cause's fault matches</div></div>
-      ${isAI ? `<div class="tile"><div class="eyebrow">Baseline AC@1</div><div class="tile-value">${pct(s.baseline_ac1)}</div><div class="tile-sub">statistics only, same cases</div></div>` : ""}
+      ${isAI ? `<div class="tile"><div class="eyebrow">Baseline AC@1</div><div class="tile-value">${pct(s.baseline_ac1)}</div><div class="tile-sub">statistics only, same cases</div></div>
+      <div class="tile"><div class="eyebrow">Baseline fault-type</div><div class="tile-value">${pct(s.baseline_fault_ok)}</div><div class="tile-sub">statistics only: right service, often wrong fault</div></div>` : ""}
       <div class="tile"><div class="eyebrow">Tokens</div><div class="tile-value">${fmtNum((s.input_tokens || 0) + (s.output_tokens || 0))}</div><div class="tile-sub">${fmtInt(s.input_tokens || 0)} in · ${fmtInt(s.output_tokens || 0)} out</div></div>
     </div>
     <section class="panel span-6"><div class="panel-head"><div class="panel-title">Accuracy by fault type</div><span class="panel-note">${isAI ? "AI vs statistics baseline (AC@1)" : "AC@1 and AC@3"}</span></div>
@@ -803,7 +804,8 @@ function afterEvaluation() {
     const series = isAI
       ? [{ key: "ai", name: "AI AC@1", color: PALETTE[0], values: run.by_fault.map((f) => f.ac1) },
          { key: "base", name: "Baseline AC@1", color: PALETTE[1], values: run.by_fault.map((f) => f.baseline_ac1) },
-         { key: "fault", name: "AI fault-type acc.", color: PALETTE[2], values: run.by_fault.map((f) => f.fault_ok) }]
+         { key: "fault", name: "AI fault-type acc.", color: PALETTE[2], values: run.by_fault.map((f) => f.fault_ok) },
+         { key: "bfault", name: "Baseline fault-type acc.", color: PALETTE[3], values: run.by_fault.map((f) => f.baseline_fault_ok ?? 0) }]
       : [{ key: "ac1", name: "AC@1", color: PALETTE[0], values: run.by_fault.map((f) => f.ac1) },
          { key: "ac3", name: "AC@3", color: PALETTE[1], values: run.by_fault.map((f) => f.ac3) },
          { key: "fault", name: "Fault-type acc.", color: PALETTE[2], values: run.by_fault.map((f) => f.fault_ok) }];

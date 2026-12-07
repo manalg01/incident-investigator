@@ -39,7 +39,9 @@ Rules:
    disk = its own disk I/O rises; socket = its own open-socket count rises;
    delay = its own latency rises (and its callers' latency) while its cpu/mem/disk stay normal;
    loss = errors, failed or retried calls, latency spikes and lower throughput without resource changes.
-6. Give 1 to 3 ranked causes, most likely first, confidence between 0 and 1.
+6. Give EXACTLY 3 ranked causes, three different services, most likely first, each with a confidence
+   between 0 and 1. Even when you are sure about #1, still rank the next two most likely services
+   (fewer than 3 only if candidate_services has fewer than 3 services).
 
 Reply with JSON only, no prose and no markdown fences, in exactly this shape:
 {
@@ -168,8 +170,9 @@ def gemini_request(system: str, messages: list[dict], json_mode: bool = True,
                                 on_token(part["text"])
                 meta = chunk.get("usageMetadata")
                 if meta:
+                    # thinking tokens are billed as output, so they count towards the cost
                     usage = {"input_tokens": meta.get("promptTokenCount", 0),
-                             "output_tokens": meta.get("candidatesTokenCount", 0)}
+                             "output_tokens": meta.get("candidatesTokenCount", 0) + meta.get("thoughtsTokenCount", 0)}
         except requests.RequestException as exc:
             raise LLMError(f"The Gemini stream broke off: {type(exc).__name__}") from exc
     if blocked or finish in ("SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII"):
@@ -318,6 +321,11 @@ def validate(report: dict, evidence: dict) -> list[str]:
     causes = report.get("ranked_causes", [])
     if not causes:
         problems.append("no ranked causes returned")
+    elif len(causes) < min(3, len(services)):
+        problems.append(f"only {len(causes)} ranked cause(s) returned, 3 requested")
+    named = [c.get("service") for c in causes]
+    for name in sorted({n for n in named if named.count(n) > 1}):
+        problems.append(f"service ranked more than once: {name}")
     for cause in causes:
         name = cause.get("service") or "?"
         if name not in services:
